@@ -1,43 +1,25 @@
-// nsh-pdf-export build-out: ten areas advancing alone, in parallel.
-// Each area implements, then runs its own audit loop (3 rounds: audit, fix,
-// until zero issues or the cap) with a scoped check; the full checks run once
-// at the join. Every agent is pinned to GLM-5.3 per the brief. No git
-// machinery anywhere: areas edit the current checkout directly.
-
 interface StepResult {
-  /** True when the area's own files are written and its own checks pass. */
   done: boolean;
-  /** What was built, in two or three sentences. */
   summary: string;
-  /** Anything genuinely blocked, with the reason. */
   blockers?: string[];
-  /** One sentence copied verbatim from the contract text that most shaped the work. */
   contractLine: string;
 }
 
 interface Finding {
-  /** Workspace-relative path, with a line when it applies: "src/a.rs:42". */
   where: string;
-  /** One sentence: what is wrong. */
   what: string;
-  /** What showed it: the lines read, or the command output that proved it. */
   evidence: string;
-  /** How much it matters. Reserve "high" for a hang, a panic, or a wrong result. */
   severity: "low" | "medium" | "high";
 }
 
 interface AuditResult {
-  /** Actionable findings in THIS area's own files only. Empty means clean. */
   findings: Finding[];
-  /** Failures that come only from files another area owns, still in flight. Notes, not findings. */
   external: string[];
-  /** One sentence copied verbatim from the contract text that most shaped the review. */
   contractLine: string;
 }
 
 interface AreaOutcome {
   name: string;
-  /** "done" first-pass clean, "converged" after fix rounds, "cap" with findings left, "failed". */
   status: "done" | "converged" | "cap" | "failed";
   summary: string;
   rounds: number;
@@ -69,7 +51,7 @@ async function specialist(name: string, fallback: string): Promise<{ persona: st
     try {
       const raw = await files.read(p);
       return { persona: adapter + raw.replace(/^---\n[\s\S]*?\n---\n/, "").trim(), source: p };
-    } catch { /* try next source */ }
+    } catch { }
   }
   return { persona: fallback, source: "fallback" };
 }
@@ -95,8 +77,6 @@ async function askedWithContract<T extends { contractLine: string }>(
   return { value: retry, delivered: retryLine.length > 0 && persona.includes(retryLine) };
 }
 
-// The one contract every area implements. Fixed before the run so the areas,
-// which advance at the same time, cannot drift apart.
 const CONTRACT = [
   "PROJECT CONTRACT — nsh-pdf-export (Native Shell PDF export and printing).",
   "",
@@ -270,14 +250,12 @@ const CONTRACT = [
   "  or device builds. Never git commit, push, branch or worktree. Work directly in the current checkout.",
 ].join("\n");
 
-// Per-area plans. Files are disjoint: no two areas write the same file.
 interface AreaDef {
   key: string;
   label: string;
   specialist: string | null;
   fallback: string;
   owns: string[];
-  /** Runs this area's own scoped check; the command is spelled out at each call site. */
   check: { name: string; run: () => ReturnType<typeof world.run> };
   implement: string;
   auditScope: string;
@@ -654,8 +632,6 @@ function ownersOf(output: string): string[] {
   return [...hits];
 }
 
-// This one marker covers the whole fan-out: each area's implement -> audit
-// loop (with its own scoped check) -> outcome chain lives inside its callback.
 phase("Build every area in parallel, each with its own audit loop");
 
 const implementers = new Map<string, ReturnType<typeof agent>>();
@@ -703,8 +679,6 @@ const outcomes: AreaOutcome[] = await Promise.all(
         const g = await def.check.run();
         const gateOk = g.exitCode === 0;
         const gateOutput = tail(g.stdout + "\n" + g.stderr);
-        // A failure that only names another area's files is that area's business,
-        // not this round's problem — mid-flight states are expected here.
         const failedOwners = gateOk ? [] : ownersOf(gateOutput);
         const gateClean = gateOk || !failedOwners.includes(def.key);
         const gateNote = gateOk
@@ -784,7 +758,6 @@ const outcomes: AreaOutcome[] = await Promise.all(
   }),
 );
 
-// The one join that genuinely needs every area: the full checks over the tree.
 phase("Run the full checks once over the whole tree");
 
 async function runGates(): Promise<GateResult[]> {
@@ -806,8 +779,6 @@ async function runGates(): Promise<GateResult[]> {
 
 let gates = await runGates();
 
-// One bounded repair round: hand each failing check to the areas its output
-// names, then re-run every check so the final state is one coherent snapshot.
 if (gates.some((g) => !g.ok)) {
   phase("Repair the failing checks once and re-run them");
   for (const gate of gates.filter((g) => !g.ok)) {

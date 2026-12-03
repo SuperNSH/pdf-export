@@ -1,51 +1,30 @@
-// nsh-pdf-export build-out: ten areas advancing alone, in parallel.
-// STEP 0 is already done: .refs/ holds the five verified reference clones and
-// docs/decisions.md records the URL and platform decisions (launcher-owned).
-// Per area: implement, then its own audit loop (3 rounds: scoped gate + auditor,
-// fix, until zero findings or the cap) inside its own fan-out callback.
-// Every agent is pinned to GLM-5.3 per the brief. No git machinery anywhere:
-// areas edit the current checkout directly, and the whole-tree gates run once
-// at the join.
-
 const PRO = model("account:zai-individual-coding-plan/GLM-5.3$high");
 const AUDIT_ROUNDS = 3;
 const JOIN_FIX_ROUNDS = 3;
 const KIT = "/Users/hmziq/ZCodeProject/ai/harness/zcode/agents";
 
 interface StepResult {
-  /** True when this area's own files are written and its own scoped checks pass. */
   done: boolean;
-  /** What was built, in two or three sentences. */
   summary: string;
-  /** Anything genuinely blocked, with the reason. */
   blockers?: string[];
-  /** One sentence copied VERBATIM from the specialist contract that most shaped the work. */
   contractLine: string;
 }
 
 interface Finding {
-  /** Workspace-relative path, with a line when it applies: "src/a.rs:42". */
   where: string;
-  /** One sentence: what is wrong. */
   what: string;
-  /** What showed it: the lines read, or the command output that proved it. */
   evidence: string;
-  /** How much it matters. Reserve "high" for a hang, a panic, or a wrong result. */
   severity: "low" | "medium" | "high";
 }
 
 interface AuditResult {
-  /** Actionable findings in THIS area's own files only. Empty means clean. */
   findings: Finding[];
-  /** Failures that come only from files another area owns, still in flight. Notes, not findings. */
   external: string[];
-  /** One sentence copied VERBATIM from the specialist contract that most shaped the review. */
   contractLine: string;
 }
 
 interface AreaOutcome {
   name: string;
-  /** "done" first-round clean, "converged" after fix rounds, "cap" with findings left, "failed". */
   status: "done" | "converged" | "cap" | "failed";
   summary: string;
   rounds: number;
@@ -60,12 +39,9 @@ interface GateResult {
 }
 
 interface RunReport {
-  /** Two or three sentences answering what the brief asked for. */
   conclusion: string;
   areas: AreaOutcome[];
-  /** What the run checked and how: commands with their exit codes, audits with rounds. */
   verified: string[];
-  /** What this run could not check, and why. */
   notCovered: string[];
   notes: string;
 }
@@ -202,7 +178,6 @@ async function specialist(
         source: p,
       };
     } catch {
-      /* try the next source */
     }
   }
   return { persona: fallback, source: "fallback" };
