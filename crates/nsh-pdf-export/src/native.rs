@@ -1,7 +1,3 @@
-//! The export as TSX sees it: `NativePdfExport`, a class whose async members reject with a
-//! code on failure. It answers for the platform's backend — the front API and its rules live
-//! in TSX's `PdfExport` — and hands PDF bytes over as base64.
-
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
@@ -15,74 +11,50 @@ use crate::{
     platform,
 };
 
-/// One page of the source, from TSX.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativePageText {
-    /// The page's lines, top to bottom.
     pub lines: Vec<String>,
 }
 
-/// What a PDF is made of, from TSX.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativePdfSource {
-    /// `"text"`; v1 lays out plain text only.
     pub kind: Option<String>,
-    /// The document's title, as a PDF reader shows it.
     pub title: Option<String>,
-    /// The document's pages, in order.
     pub pages: Vec<NativePageText>,
 }
 
-/// The options of one export or save, from TSX. Unset fields keep the platform's defaults.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeExportOptions {
-    /// A named size (`"a4"`), or `{ widthMm, heightMm }` in millimetres.
     pub page_size: Option<JsonValue>,
-    /// The document's title, over the source's own.
     pub title: Option<String>,
-    /// The app's own font, as base64 TTF/OTF bytes.
     pub font: Option<String>,
 }
 
-/// The options of one HTML conversion, from TSX.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeHtmlOptions {
-    /// The page's inner margin, in millimetres.
     pub padding_mm: Option<f64>,
-    /// A CSS color, as `#rrggbb`, behind the page's content.
     pub background_color: Option<String>,
-    /// The page's own address, so relative links and images resolve.
     pub base_url: Option<String>,
 }
 
-/// The options of one print job, from TSX.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativePrintOptions {
-    /// The printer to use. The system's default when unset.
     pub printer_name: Option<String>,
-    /// The job's name, as the print queue shows it.
     pub job_name: Option<String>,
-    /// How many copies to print, 1 to 999. The default is 1.
     pub copies: Option<u32>,
 }
 
-/// A printer the system knows, as TSX lists them.
 #[derive(JsObject, Clone, Debug, Default, PartialEq)]
 pub struct NativePrinter {
-    /// The printer's name.
     pub name: String,
-    /// Whether the system prints here when no printer is named.
     pub is_default: bool,
 }
 
-/// A print job the system accepted, as TSX sees it.
 #[derive(JsObject, Clone, Debug, Default, PartialEq)]
 pub struct NativePrintJob {
-    /// The id the platform gave the job, as a print queue knows it.
     pub id: String,
 }
 
-/// A PDF export handle. Create one and keep it; it answers for the platform's own backend.
 #[class]
 pub struct NativePdfExport {
     backend: &'static dyn crate::backend::Backend,
@@ -90,14 +62,12 @@ pub struct NativePdfExport {
 
 #[class]
 impl NativePdfExport {
-    /// The platform's export.
     pub fn new() -> NativePdfExport {
         NativePdfExport {
             backend: platform::default_backend(),
         }
     }
 
-    /// What this platform can do, as TS names it: `"createPdf"`, `"saveToPath"`, and so on.
     pub fn capabilities(this: Instance<Self>) -> Vec<String> {
         this.with(|native| {
             Capability::ALL
@@ -108,7 +78,6 @@ impl NativePdfExport {
         })
     }
 
-    /// Renders the source to PDF bytes, as base64.
     pub async fn create_pdf(
         this: Instance<Self>,
         source: NativePdfSource,
@@ -124,7 +93,6 @@ impl NativePdfExport {
         Ok(STANDARD.encode(bytes))
     }
 
-    /// Renders the source and writes it to `path`. Resolves the path written.
     pub async fn save_pdf(
         this: Instance<Self>,
         source: NativePdfSource,
@@ -142,8 +110,6 @@ impl NativePdfExport {
             .map_err(into_js)
     }
 
-    /// Shows the system's save dialog. Resolves the chosen path, or nothing when the user
-    /// cancelled.
     pub async fn pick_save_path(
         this: Instance<Self>,
         suggested_name: String,
@@ -156,7 +122,6 @@ impl NativePdfExport {
             .map_err(into_js)
     }
 
-    /// Renders the HTML to PDF bytes, as base64.
     pub async fn convert_html(
         this: Instance<Self>,
         html: String,
@@ -171,7 +136,6 @@ impl NativePdfExport {
         Ok(STANDARD.encode(bytes))
     }
 
-    /// Sends the base64 PDF to a printer. Resolves the job the platform accepted.
     pub async fn print_pdf(
         this: Instance<Self>,
         pdf_base64: String,
@@ -188,7 +152,6 @@ impl NativePdfExport {
         })
     }
 
-    /// The printers the system knows, each with whether it is the default.
     pub async fn list_printers(this: Instance<Self>) -> Result<Vec<NativePrinter>, JsError> {
         let backend = this.with(|native| native.backend);
         let printers = backend.list_printers().await.map_err(into_js)?;
@@ -201,8 +164,6 @@ impl NativePdfExport {
             .collect())
     }
 
-    /// Asks the platform to stop the running operation. Resolves whether it took the request;
-    /// it never rejects, so a fire-and-forget caller is safe.
     pub async fn cancel(this: Instance<Self>) -> Result<bool, JsError> {
         let backend = this.with(|native| native.backend);
         Ok(backend.cancel().await.is_ok())
@@ -215,12 +176,10 @@ impl Default for NativePdfExport {
     }
 }
 
-/// The error a rejection carries: its message is `"<CODE>: <message>"`, its `code` the stable one.
 fn into_js(error: PdfExportError) -> JsError {
     JsError::Error(format!("{}: {}", error.code(), error.kind().message())).with_code(error.code())
 }
 
-/// A refusal of an argument TSX handed over, with the invalid-argument code.
 fn invalid(message: &str) -> JsError {
     JsError::Error(format!(
         "{}: {}",
@@ -230,7 +189,6 @@ fn invalid(message: &str) -> JsError {
     .with_code(ErrorKind::InvalidArgument.code())
 }
 
-/// Turns the TSX source into the crate's, refusing a kind v1 does not lay out.
 fn to_source(source: NativePdfSource) -> Result<PdfSource, JsError> {
     match source.kind.as_deref() {
         None | Some("text") => {}
@@ -247,7 +205,6 @@ fn to_source(source: NativePdfSource) -> Result<PdfSource, JsError> {
     })
 }
 
-/// Turns the TSX options into the crate's, refusing a page size or font it cannot read.
 fn to_export_options(options: NativeExportOptions) -> Result<ExportOptions, JsError> {
     Ok(ExportOptions {
         page_size: match options.page_size {
@@ -266,7 +223,6 @@ fn to_export_options(options: NativeExportOptions) -> Result<ExportOptions, JsEr
     })
 }
 
-/// A page size arrives as a name or as `{ widthMm, heightMm }`; anything else is refused.
 fn to_page_size(value: JsonValue) -> Result<PageSize, JsError> {
     match value {
         JsonValue::String(name) => match name.as_str() {
@@ -314,7 +270,6 @@ fn to_print_options(options: NativePrintOptions) -> PrintOptions {
 mod tests {
     use super::*;
 
-    /// The message and `code` a rejection carries; `with_code` folds both into `Fields`.
     fn rejection(error: JsError) -> (String, Option<String>) {
         let JsError::Fields(fields) = error else {
             panic!("a coded rejection is an Error with fields");

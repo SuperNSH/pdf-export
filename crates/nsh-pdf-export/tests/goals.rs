@@ -1,6 +1,3 @@
-//! The library's goals as runnable claims: the real engine renders a document, the v1
-//! platform matrix holds on the bridges, and page sizes follow the locale.
-
 use std::future::Future;
 
 use nsh_pdf_export::{
@@ -59,7 +56,6 @@ fn create_pdf_large_document_resolves() {
     });
 }
 
-/// The test's own font from disk: through the public API an app's font is just bytes.
 fn app_font() -> Vec<u8> {
     std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -162,7 +158,6 @@ fn android_print_is_not_supported() {
 
 #[test]
 fn macos_print_is_not_supported_in_v1() {
-    // The bridge answers the v1 matrix on any host, so the refusal is checked directly.
     let backend = AppleBackend::new();
     run(async {
         let error = backend
@@ -177,7 +172,6 @@ fn macos_print_is_not_supported_in_v1() {
 #[test]
 fn convert_html_is_not_supported_in_v1() {
     run(async {
-        // No native platform wires an HTML engine in v1; the web has none behind it at all.
         let native = default_backend()
             .convert_html("<p>Hello</p>", &HtmlOptions::default())
             .await

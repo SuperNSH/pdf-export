@@ -1,6 +1,3 @@
-//! [`PdfExport`]: the calls an app makes, one operation at a time, each bounded and resolved
-//! exactly once. Also the engine under every bridge: text pages laid out through printpdf.
-
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -17,15 +14,11 @@ use crate::{
     platform,
 };
 
-/// The bound every operation resolves within, unless [`PdfExport::with_timeout`] moves it.
 const DEFAULT_BOUND: Duration = Duration::from_secs(30);
 
-/// The bound on one attempt to tell the backend to stop: the attempt must never hold the
-/// caller's answer. Only targets with a timer run one.
 #[cfg(not(target_arch = "wasm32"))]
 const CANCEL_ATTEMPT_BOUND: Duration = Duration::from_millis(1000);
 
-/// How the front reaches its backend: one it owns, or the process's own.
 #[derive(Clone)]
 enum BackendHolder {
     Owned(Arc<dyn Backend>),
@@ -41,8 +34,6 @@ impl BackendHolder {
     }
 }
 
-/// The operation gate. `waiting` names the generation that owns it, so the release of an
-/// operation that a cancel or the bound already settled cannot touch a newer call's sender.
 #[derive(Default)]
 struct Gate {
     next_id: u64,
@@ -64,7 +55,6 @@ impl Shared {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frees the gate for `generation` only; a generation the gate no longer holds is done.
     fn release(&self, generation: u64) {
         let mut gate = self.gate();
         if matches!(&gate.waiting, Some((id, _)) if *id == generation) {
@@ -73,21 +63,12 @@ impl Shared {
     }
 }
 
-/// Creating PDFs and printing them, on the platform's own terms.
-///
-/// It runs on [`platform::default_backend`] unless given another backend. One operation runs at
-/// a time — a second while one runs resolves `ERR_PDF_EXPORT_IN_PROGRESS` — and every operation
-/// resolves exactly once within its bound: a value, a coded error, or a cancel.
-///
-/// Each instance gates independently; clones share one gate. [`PdfExport::with_default_backend`]
-/// shares the platform's backend, not a gate, so two instances gate separately.
 #[derive(Clone)]
 pub struct PdfExport {
     shared: Arc<Shared>,
 }
 
 impl PdfExport {
-    /// The export through `backend`, with its own gate. Tests and fakes use this.
     pub fn new(backend: impl Backend + 'static) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -98,7 +79,6 @@ impl PdfExport {
         }
     }
 
-    /// The platform's export: the backend is the process's own, the gate this instance's.
     pub fn with_default_backend() -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -109,8 +89,6 @@ impl PdfExport {
         }
     }
 
-    /// Moves the bound every operation resolves within. A bound of zero expires an operation
-    /// that does not resolve at once.
     pub fn with_timeout(&mut self, bound: Duration) -> &mut Self {
         *self
             .shared
@@ -120,12 +98,10 @@ impl PdfExport {
         self
     }
 
-    /// Whether the platform has `capability`.
     pub fn supports(&self, capability: Capability) -> bool {
         self.shared.backend().supports(capability)
     }
 
-    /// Renders `source` to PDF bytes.
     pub async fn create_pdf(
         &self,
         source: &PdfSource,
@@ -136,7 +112,6 @@ impl PdfExport {
         self.operate(backend.create_pdf(source, options)).await
     }
 
-    /// Renders `source` and writes it to `path`. Resolves the path written.
     pub async fn save_pdf(
         &self,
         source: &PdfSource,
@@ -148,8 +123,6 @@ impl PdfExport {
         self.operate(backend.save_pdf(source, options, path)).await
     }
 
-    /// Renders `source` and writes it where the system's save dialog sends it. A dialog the
-    /// user cancelled resolves `ERR_PDF_EXPORT_CANCELLED`. Resolves the path written.
     pub async fn save_pdf_with_dialog(
         &self,
         source: &PdfSource,
@@ -159,7 +132,6 @@ impl PdfExport {
         check_source(source, options)?;
         let backend = self.shared.backend();
         let operation: BackendFuture<'_, Result<PathBuf, PdfExportError>> = Box::pin(async move {
-            // `Ok(None)` is the user cancelling the dialog, not a failure.
             let Some(path) = backend.pick_save_path(suggested_name).await? else {
                 return Err(PdfExportError::new(ErrorKind::Cancelled));
             };
@@ -168,7 +140,6 @@ impl PdfExport {
         self.operate(operation).await
     }
 
-    /// Renders `html` to PDF bytes.
     pub async fn convert_html(
         &self,
         html: &str,
@@ -181,7 +152,6 @@ impl PdfExport {
         self.operate(backend.convert_html(html, options)).await
     }
 
-    /// Sends `pdf` to a printer. Resolves the job the platform accepted.
     pub async fn print_pdf(
         &self,
         pdf: &[u8],
@@ -195,14 +165,11 @@ impl PdfExport {
         self.operate(backend.print_pdf(pdf, options)).await
     }
 
-    /// The printers the system knows.
     pub async fn list_printers(&self) -> Result<Vec<Printer>, PdfExportError> {
         let backend = self.shared.backend();
         self.operate(backend.list_printers()).await
     }
 
-    /// Cancels the running operation: it resolves `ERR_PDF_EXPORT_CANCELLED` and this resolves
-    /// `Ok`. With nothing running it resolves `ERR_PDF_EXPORT_IN_PROGRESS`.
     pub async fn cancel(&self) -> Result<(), PdfExportError> {
         let waiting = {
             let mut gate = self.shared.gate();
@@ -214,21 +181,13 @@ impl PdfExport {
         if let Some((_, sender)) = waiting {
             let _ = sender.send(PdfExportError::new(ErrorKind::Cancelled));
         }
-        // The cancel attempt must never hold the caller's answer, so it is bounded and
-        // discarded: a backend that ignores cancel only delays cleanup, not resolution.
         #[cfg(not(target_arch = "wasm32"))]
         let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
-        // wasm32 has no time driver to bound with; the web backend's cancel resolves at once,
-        // so the attempt cannot hold the caller there either.
         #[cfg(target_arch = "wasm32")]
         let _ = self.shared.backend().cancel().await;
         Ok(())
     }
 
-    /// Runs the only operation allowed at once. A second while one runs resolves
-    /// `ERR_PDF_EXPORT_IN_PROGRESS`; the running one is unaffected. On the bound's expiry the
-    /// call resolves `ERR_PDF_EXPORT_TIMEOUT`, a cancel is attempted on the backend, and the
-    /// gate opens for the next call — the backend's late answer lands on a settled call.
     async fn operate<T>(
         &self,
         operation: impl Future<Output = Result<T, PdfExportError>>,
@@ -245,11 +204,6 @@ impl PdfExport {
             generation
         };
         let mut operation = Box::pin(operation);
-        // The timer needs tokio's time driver, which wasm32 has no runtime for; there the bound
-        // is accepted and unused, as no operation of the web backend waits on the platform.
-        //
-        // Biassed, an operation that is ready resolves before the bound expires it, however
-        // small the bound; a cancel settles before the bound takes the call.
         #[cfg(not(target_arch = "wasm32"))]
         let bound = *self
             .shared
@@ -281,8 +235,6 @@ impl PdfExport {
             #[cfg(not(target_arch = "wasm32"))]
             Outcome::Expired => {
                 self.shared.release(generation);
-                // A cancel is attempted, bounded: whether it lands no longer changes this call's
-                // answer, and a backend that ignores it cannot hold the answer either.
                 let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel())
                     .await;
                 Err(PdfExportError::new(ErrorKind::Timeout))
@@ -297,16 +249,13 @@ impl Default for PdfExport {
     }
 }
 
-/// How one operation ended: by its own answer, by a cancel, or by its bound.
 enum Outcome<T> {
     Answer(Result<T, PdfExportError>),
     Cancelled(PdfExportError),
-    /// The web has no timer to expire an operation with, so no operation ends this way there.
     #[cfg(not(target_arch = "wasm32"))]
     Expired,
 }
 
-/// v1 lays out text only, a document needs a page, and a page needs positive, finite sides.
 fn check_source(source: &PdfSource, options: &ExportOptions) -> Result<(), PdfExportError> {
     if source.pages.is_empty() {
         return Err(PdfExportError::new(ErrorKind::InvalidArgument));
@@ -324,18 +273,10 @@ fn check_source(source: &PdfSource, options: &ExportOptions) -> Result<(), PdfEx
     Ok(())
 }
 
-/// The body text of a page, in points.
 const FONT_SIZE_PT: f32 = 12.0;
-/// The distance between two baselines, in points.
 const LEADING_PT: f32 = 16.8;
-/// The empty paper around every page's text, in millimetres.
 const MARGIN_MM: f32 = 15.0;
 
-/// Lays `source` out as a printpdf document, the shared body of both save paths.
-///
-/// Font bytes are required: none is [`ErrorKind::FontNotFound`], bytes no font parser reads are
-/// [`ErrorKind::FontInvalid`]. Nothing else about the source is checked here; [`PdfExport`]
-/// validates before a backend is called.
 fn layout_document(
     source: &PdfSource,
     options: &ExportOptions,
@@ -351,7 +292,6 @@ fn layout_document(
     let size = size_mm(&page_size);
     let width = printpdf::Mm(size.width_mm as f32);
     let height = printpdf::Mm(size.height_mm as f32);
-    // Baselines run down from the top margin, one leading apart.
     let left = printpdf::Pt::from(printpdf::Mm(MARGIN_MM));
     let first_baseline =
         printpdf::Pt::from(height).0 - printpdf::Pt::from(printpdf::Mm(MARGIN_MM)).0 - LEADING_PT;
@@ -382,8 +322,6 @@ fn layout_document(
     Ok(document)
 }
 
-/// Renders `source` to PDF bytes through printpdf's ops-based API, the engine under every
-/// bridge's `create_pdf`.
 pub(crate) async fn build_pdf(
     source: &PdfSource,
     options: &ExportOptions,
@@ -393,11 +331,6 @@ pub(crate) async fn build_pdf(
     Ok(document.save(&printpdf::PdfSaveOptions::default(), &mut Vec::new()))
 }
 
-/// Renders `source` straight into `writer`, so a save never holds the serialized PDF whole
-/// in memory on top of the document model.
-///
-/// printpdf discards the serializer's io result, so the writer records its own first failure
-/// and it answers as [`ErrorKind::WriteFailed`].
 pub(crate) fn write_pdf_to_writer(
     source: &PdfSource,
     options: &ExportOptions,
@@ -422,8 +355,6 @@ pub(crate) fn write_pdf_to_writer(
     }
 }
 
-/// The only place a full disk or dead stream surfaces: printpdf throws the serializer's
-/// io result away, so the writer keeps the first failure itself.
 struct RecordingWrite<'a> {
     inner: &'a mut dyn std::io::Write,
     error: Option<std::io::Error>,
@@ -459,10 +390,6 @@ mod tests {
     use crate::fake::FakeBackend;
     use crate::options::PageText;
 
-    // The vendored font, copied from .refs/printpdf/examples/assets/fonts/RobotoMedium.ttf
-    // (printpdf 0.12.8): the same bytes every platform bridge embeds. printpdf's own
-    // defaultfonts/ subsets do not parse under `default-features = false`; this is the font
-    // its customfont example embeds, and its glyphs render "Hello PDF".
     const TEST_FONT: &[u8] = include_bytes!("../assets/export-test-font.ttf");
 
     fn one_page() -> PdfSource {
@@ -487,7 +414,6 @@ mod tests {
             .await
             .expect("the engine builds");
         assert!(bytes.starts_with(b"%PDF-"), "the bytes must be a PDF");
-        // Reading it back proves the text ops rendered, not just that bytes came out.
         let parsed = parse(&bytes);
         assert_eq!(parsed.page_count(), 1);
         let text = parsed.extract_text().concat().concat();
@@ -548,8 +474,6 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF-"));
     }
 
-    /// Fails every write: printpdf throws the serializer's io result away, so the recording
-    /// writer is the only way a dead stream becomes a coded error.
     struct DeadWriter;
 
     impl std::io::Write for DeadWriter {
@@ -585,7 +509,6 @@ mod tests {
 
     #[tokio::test]
     async fn build_pdf_answers_even_with_no_pages() {
-        // A bridge's save must reach its own write error, so the engine passes empty pages on.
         let bytes = build_pdf(&no_pages(), &ExportOptions::default(), Some(TEST_FONT))
             .await
             .expect("no pages is the front's argument to check, not the engine's");
@@ -671,7 +594,6 @@ mod tests {
     async fn an_invalid_argument_wins_over_the_one_operation_gate() {
         let export = PdfExport::new(FakeBackend::new(&Capability::ALL));
         let empty = no_pages();
-        // Twice in a row: even with nothing else running, validation rejects before the gate.
         for _ in 0..2 {
             let error = export
                 .create_pdf(&empty, &ExportOptions::default())
@@ -688,8 +610,6 @@ mod tests {
         let export = PdfExport::new(fake);
         let source = one_page();
         let options = ExportOptions::default();
-        // `join!` polls in order: the first takes the gate and waits on its delay; the second
-        // then finds the gate held.
         let (first, second) = tokio::join!(
             export.create_pdf(&source, &options),
             export.create_pdf(&source, &options)
@@ -703,12 +623,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_settles_the_operation_and_then_reports_in_progress() {
-        // A backend future is not `Send`, so the running call rides a local task.
         tokio::task::LocalSet::new()
             .run_until(async {
                 let fake = FakeBackend::new(&Capability::ALL);
                 fake.set_delay(Duration::from_secs(30));
-                // Clones share one gate, so the handle that cancels is the task's own.
                 let export = PdfExport::new(fake.clone());
                 let in_task = export.clone();
                 let source = one_page();
@@ -717,7 +635,6 @@ mod tests {
                     tokio::task::spawn_local(
                         async move { in_task.create_pdf(&source, &options).await },
                     );
-                // Wait until the backend holds the call, so the cancel races nothing.
                 while !fake
                     .calls()
                     .iter()
@@ -735,7 +652,6 @@ mod tests {
                     .expect_err("the operation resolves cancelled");
                 assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
                 assert_eq!(cancelled.code(), "ERR_PDF_EXPORT_CANCELLED");
-                // The gate is open again: a second cancel has nothing to settle.
                 let none = export.cancel().await.expect_err("nothing runs any more");
                 assert_eq!(none.kind(), ErrorKind::InProgress);
                 assert!(
@@ -770,7 +686,6 @@ mod tests {
                 .any(|call| matches!(call, crate::fake::FakeCall::Cancel)),
             "a cancel is attempted on the backend"
         );
-        // The gate opened: the next operation starts, and the fake stays answerable.
         fake.set_delay(Duration::ZERO);
         let bytes = export
             .create_pdf(&one_page(), &ExportOptions::default())
@@ -798,7 +713,6 @@ mod tests {
         assert_eq!(saved, PathBuf::from("/tmp/report.pdf"));
     }
 
-    /// The fake, except `cancel` never settles: the front must still answer on its own.
     struct HangingCancel(FakeBackend);
 
     impl Backend for HangingCancel {
@@ -857,7 +771,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_hanging_backend_cancel_does_not_hold_the_cancel_answer() {
-        // A backend future is not `Send`, so the running call rides a local task.
         tokio::task::LocalSet::new()
             .run_until(async {
                 let fake = FakeBackend::new(&Capability::ALL);
@@ -877,7 +790,6 @@ mod tests {
                 {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                // The wrapper turns a regression into a failure here, not a hung run.
                 tokio::time::timeout(Duration::from_secs(3), export.cancel())
                     .await
                     .expect("the cancel attempt must never hold the caller's answer")
@@ -897,7 +809,6 @@ mod tests {
         fake.set_delay(Duration::from_secs(30));
         let mut export = PdfExport::new(HangingCancel(fake));
         export.with_timeout(Duration::from_millis(50));
-        // The wrapper turns a regression into a failure here, not a hung run.
         let error = tokio::time::timeout(
             Duration::from_secs(5),
             export.create_pdf(&one_page(), &ExportOptions::default()),

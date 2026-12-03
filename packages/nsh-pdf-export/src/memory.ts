@@ -2,28 +2,19 @@ import type { Backend } from "./backend";
 import { pdfExportError, type PdfExportErrorCode } from "./errors";
 import type { Capability, ExportOptions, HtmlOptions, PdfSource, PrintJob, PrintOptions, Printer } from "./options";
 
-/** What a scripted call answers: the value, or `{ error: code }` to reject with it. */
 export type ScriptedAnswer<T> = T | { error: PdfExportErrorCode };
 
-/**
- * The answers a memory backend gives. Each method shifts its own queue; an empty queue answers
- * the method's default. Every answer comes after `delayMs`, even when the caller has given up.
- */
 export interface MemoryBackendConfig {
-  /** What `supports` answers. The default is every capability. */
   capabilities?: Capability[];
-  /** Milliseconds before each answer. The default is immediate. */
   delayMs?: number;
   createPdf?: ScriptedAnswer<Uint8Array>[];
   savePdf?: ScriptedAnswer<string>[];
-  /** `null` answers as a user who cancelled the dialog. */
   pickSavePath?: ScriptedAnswer<string | null>[];
   convertHtml?: ScriptedAnswer<Uint8Array>[];
   printPdf?: ScriptedAnswer<PrintJob>[];
   listPrinters?: ScriptedAnswer<Printer[]>[];
 }
 
-/** One call the backend was asked, with what it was asked with. */
 export type MemoryCall =
   | { method: "supports"; capability: Capability }
   | { method: "createPdf"; source: PdfSource; options: ExportOptions }
@@ -34,22 +25,17 @@ export type MemoryCall =
   | { method: "listPrinters" }
   | { method: "cancel" };
 
-/** A backend the test drives: its answers are scripted, and every call is logged. */
 export interface MemoryBackend extends Backend {
-  /** Every call so far, in the order they came. */
   calls(): readonly MemoryCall[];
 }
 
-/** The bytes the memory backend hands out as a PDF: the header of one, and nothing else. */
 const FAKE_PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
 
-/** No answer value carries an `error` field, so an object with a string one is a scripted code. */
 function isFailure(value: unknown): value is { error: PdfExportErrorCode } {
   if (typeof value !== "object" || value === null || !("error" in value)) return false;
   return typeof (value as Record<"error", unknown>).error === "string";
 }
 
-/** A memory backend, for tests and for apps that run without a platform behind them. */
 export function memoryBackend(config: MemoryBackendConfig = {}): MemoryBackend {
   const capabilities = new Set(config.capabilities ?? [
     "createPdf",

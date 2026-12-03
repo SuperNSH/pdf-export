@@ -1,6 +1,3 @@
-//! The error surface as callers see it: every kind keeps its code and message, the font codes
-//! reach an app, and no message carries the caller's own data.
-
 use std::time::Duration;
 
 use nsh_pdf_export::{
@@ -26,7 +23,6 @@ fn document() -> PdfSource {
     }
 }
 
-// The contract's table: every kind carries this code and this message, word for word.
 const ALL_KINDS: [(ErrorKind, &str, &str); 12] = [
     (
         ErrorKind::NotAvailable,
@@ -104,8 +100,6 @@ fn every_kind_keeps_its_code_its_message_and_no_status() {
     assert_eq!(statusful.to_string(), "The print job failed.");
 }
 
-// The engine (`build_pdf`) is crate-private, so the font codes are checked here the way an app
-// meets them: delivered through the front API by the platform backend.
 #[test]
 fn create_pdf_without_font_is_font_not_found() {
     let fake = FakeBackend::new(&Capability::ALL);
@@ -189,7 +183,6 @@ fn error_message_holds_no_user_data() {
 
 #[test]
 fn a_bound_of_zero_expires_an_operation_that_does_not_resolve_at_once() {
-    // The bound's floor: even zero resolves the call rather than leaving it hanging.
     let fake = FakeBackend::new(&Capability::ALL);
     fake.set_delay(Duration::from_secs(30));
     let mut export = PdfExport::new(fake);

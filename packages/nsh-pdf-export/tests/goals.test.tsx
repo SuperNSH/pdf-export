@@ -7,7 +7,6 @@ import {
   type PdfSource,
 } from "../src";
 
-/** The header every PDF carries; the memory backend hands out exactly these bytes. */
 const PDF_HEADER = "%PDF-";
 
 function text(bytes: Uint8Array): string {
@@ -47,7 +46,6 @@ test("create_pdf_with_app_font_passes_it_to_the_backend", async () => {
 });
 
 test("web_print_is_not_available", async () => {
-  // The web matrix: creation only, and every platform-only capability answers NotAvailable.
   const backend = memoryBackend({
     capabilities: ["createPdf", "saveToPath"],
     printPdf: [{ error: "ERR_PDF_EXPORT_NOT_AVAILABLE" }],
@@ -66,7 +64,6 @@ test("web_print_is_not_available", async () => {
 });
 
 test("android_print_is_not_supported", async () => {
-  // Android v1: PrintManager needs a Java adapter an NSH app cannot ship, so printing refuses.
   const backend = memoryBackend({
     capabilities: ["createPdf", "saveToPath"],
     printPdf: [{ error: "ERR_PDF_EXPORT_NOT_SUPPORTED" }],
@@ -79,7 +76,6 @@ test("android_print_is_not_supported", async () => {
 });
 
 test("macos_print_is_not_supported_in_v1", async () => {
-  // The macOS matrix: creation and the save dialog, but printing is not wired in v1.
   const backend = memoryBackend({
     capabilities: ["createPdf", "saveToPath", "saveDialog"],
     printPdf: [{ error: "ERR_PDF_EXPORT_NOT_SUPPORTED" }],
@@ -92,7 +88,6 @@ test("macos_print_is_not_supported_in_v1", async () => {
 });
 
 test("convert_html_is_not_supported_in_v1", async () => {
-  // Native platforms have no engine wired in v1; the web has none behind it at all.
   const native = new PdfExport(
     memoryBackend({ convertHtml: [{ error: "ERR_PDF_EXPORT_NOT_SUPPORTED" }] }),
   );

@@ -3,10 +3,6 @@ import type { Backend } from "./backend";
 import { asPdfExportError } from "./errors";
 import type { Capability, ExportOptions, HtmlOptions, PdfSource, PrintJob, PrintOptions, Printer } from "./options";
 
-/**
- * The Rust crate's PDF export (`nsh-pdf-export/native`). The app or package must list the crate
- * under `"rust"` in `nsh.json`; importing this module without it fails the bundle.
- */
 export function rustBackend(): Backend {
   return new RustBackend();
 }
@@ -43,7 +39,6 @@ class RustBackend implements Backend {
   }
 
   cancel(): Promise<void> {
-    // The crate answers whether a cancel landed; the backend's contract needs no answer.
     return this.settle(async () => {
       await this.native.cancel();
     });
@@ -60,7 +55,6 @@ class RustBackend implements Backend {
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/** The native boundary carries the app font as base64; every other option crosses unchanged. */
 function toNativeOptions(options: ExportOptions): {
   pageSize?: ExportOptions["pageSize"];
   title?: string;
@@ -75,7 +69,6 @@ function toNativeOptions(options: ExportOptions): {
 
 const VALUES = new Map<string, number>([...ALPHABET].map((character, value) => [character, value]));
 
-/** Standard base64, as the crate's `createPdf` and `convertHtml` hand their bytes over. */
 function encodeBase64(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.length; i += 3) {
@@ -90,7 +83,6 @@ function encodeBase64(bytes: Uint8Array): string {
   return out;
 }
 
-/** The base64 the crate hands back, as bytes. Padding stops the input; characters outside the alphabet are skipped. */
 function decodeBase64(text: string): Uint8Array {
   const digits: number[] = [];
   for (const character of text) {

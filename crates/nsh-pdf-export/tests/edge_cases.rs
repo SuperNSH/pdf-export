@@ -1,7 +1,3 @@
-//! The front API's lifecycle rules through the fake backend: arguments validated before any
-//! backend call, one operation at a time, each resolving exactly once — by its answer, a
-//! cancel, or its bound.
-
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -30,7 +26,6 @@ fn document() -> PdfSource {
     }
 }
 
-/// Yields until the fake has logged a create, so a second call or a cancel races nothing.
 async fn settle_create(fake: &FakeBackend) {
     for _ in 0..2_000 {
         if fake
@@ -151,7 +146,6 @@ fn save_dialog_cancel_is_cancelled() {
             .expect_err("a cancelled dialog cancels the operation");
         assert_eq!(error.kind(), ErrorKind::Cancelled);
         assert_eq!(error.code(), "ERR_PDF_EXPORT_CANCELLED");
-        // The dialog was asked and nothing was written.
         assert_eq!(fake.calls().len(), 1);
         assert!(matches!(
             fake.calls()[0],
@@ -168,8 +162,6 @@ fn second_concurrent_call_is_in_progress() {
     let source = document();
     let options = ExportOptions::default();
     run(async {
-        // `join!` polls in order: the first takes the gate and waits on its delay; the second
-        // then finds the gate held.
         let (first, second) = tokio::join!(
             export.create_pdf(&source, &options),
             export.create_pdf(&source, &options)
@@ -190,7 +182,6 @@ fn cancel_cancels_active_op_exactly_once() {
     let in_task = export.clone();
     let source = document();
     let options = ExportOptions::default();
-    // A backend future is not `Send`, so the running call rides a local task.
     run(async {
         tokio::task::LocalSet::new()
             .run_until(async move {
@@ -209,7 +200,6 @@ fn cancel_cancels_active_op_exactly_once() {
                     .expect_err("the operation resolves cancelled");
                 assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
                 assert_eq!(cancelled.code(), "ERR_PDF_EXPORT_CANCELLED");
-                // The gate is open again: a second cancel has nothing to settle.
                 let idle = export.cancel().await.expect_err("nothing runs any more");
                 assert_eq!(idle.kind(), ErrorKind::InProgress);
                 assert_eq!(
@@ -227,7 +217,6 @@ fn cancel_cancels_active_op_exactly_once() {
 
 #[test]
 fn cancel_and_late_answer_resolves_once_cancelled() {
-    // The scripted answer arrives after the cancel; the caller has already settled, once.
     let fake = FakeBackend::new(&Capability::ALL);
     fake.set_delay(Duration::from_millis(150));
     fake.queue_create(Ok(b"%PDF-late-answer".to_vec()));
@@ -250,7 +239,6 @@ fn cancel_and_late_answer_resolves_once_cancelled() {
                     .expect("the task joins")
                     .expect_err("the operation resolved cancelled");
                 assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
-                // Let the late answer fire; it must add no call and disturb nothing.
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 assert_eq!(fake.calls().len(), 2, "create and cancel, nothing more");
                 let next = export
@@ -288,7 +276,6 @@ fn bounded_wait_is_timeout_never_hangs() {
                 .any(|call| matches!(call, FakeCall::Cancel)),
             "a cancel is attempted on the backend"
         );
-        // The gate opened: the next operation starts and the fake stays answerable.
         fake.set_delay(Duration::ZERO);
         let bytes = export
             .create_pdf(&source, &ExportOptions::default())
@@ -361,7 +348,6 @@ fn in_progress_cleared_when_operation_settles() {
             .await
             .expect_err("the scripted failure reaches the caller");
         assert_eq!(first.kind(), ErrorKind::Backend);
-        // The failed operation released the gate: the next call starts, not InProgress.
         let bytes = export
             .create_pdf(&source, &ExportOptions::default())
             .await
@@ -372,7 +358,6 @@ fn in_progress_cleared_when_operation_settles() {
 
 #[test]
 fn save_pdf_with_dialog_writes_the_picked_path() {
-    // The dialog's happy leg: a picked path is written through, resolving that same path.
     let fake = FakeBackend::new(&Capability::ALL);
     fake.queue_pick(Ok(Some(PathBuf::from("/tmp/report.pdf"))));
     fake.queue_save(Ok(PathBuf::from("/tmp/report.pdf")));

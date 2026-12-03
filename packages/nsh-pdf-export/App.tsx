@@ -1,7 +1,6 @@
 import { mount, signal, Text, View } from "nsh";
 import { memoryBackend, PdfExport, PdfExportError, type PdfSource } from "./src";
 
-/** A demo on the memory backend only: the headless test run needs no platform behind it. */
 const backend = memoryBackend();
 const pdf = new PdfExport(backend);
 const source: PdfSource = { kind: "text", title: "Demo", pages: [{ lines: ["nsh-pdf-export"] }] };

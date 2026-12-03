@@ -1,9 +1,3 @@
-//! The Windows backend. Printing spools the finished PDF through winspool
-//! as a RAW job the printer's own firmware renders; discovery asks the
-//! spooler. PDF creation, saving and the save dialog ride the shared
-//! helpers in [`super`]. The module compiles on every host so its
-//! off-Windows behaviour stays testable off Windows.
-
 use std::path::{Path, PathBuf};
 
 use crate::backend::{Backend, BackendFuture, Capability, PrintJob, Printer};
@@ -11,15 +5,11 @@ use crate::error::{ErrorKind, PdfExportError};
 use crate::export::build_pdf;
 use crate::options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions};
 
-/// Embedded so a text export needs no app font; the same bytes the core path passes to `build_pdf`.
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
-/// The Windows backend. Holds no state; the real winspool calls exist only
-/// under `target_os = "windows"`.
 pub struct WindowsBackend;
 
 impl WindowsBackend {
-    /// Builds the backend.
     pub fn new() -> Self {
         Self
     }
@@ -45,8 +35,6 @@ impl Backend for WindowsBackend {
         source: &PdfSource,
         options: &ExportOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        // The returned future may not borrow arguments, so it owns its data. The app's font
-        // when given, the crate's otherwise; the engine rejects bytes it cannot read.
         let source = source.clone();
         let options = options.clone();
         let font = options.font.clone();
@@ -105,14 +93,10 @@ impl Backend for WindowsBackend {
     }
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
-        // A spooled RAW job cannot be pulled back mid-write in v1; the front
-        // API's timeout bound is what resolves a stuck operation.
         Box::pin(async { Ok(()) })
     }
 }
 
-/// One blocking spooler call resolves within this bound, so a stuck spooler
-/// surfaces as `Timeout` from the bridge even with the front bound disabled.
 #[cfg(target_os = "windows")]
 const CALL_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -123,8 +107,6 @@ async fn dispatch_print(
     job_name: Option<String>,
     copies: u32,
 ) -> Result<PrintJob, PdfExportError> {
-    // Spooler calls block on the service, so they run on the blocking pool;
-    // a panic there resolves to `PrintFailed` instead of taking the runtime down.
     let job = tokio::task::spawn_blocking(move || {
         spool::print(&pdf, printer.as_deref(), job_name.as_deref(), copies)
     });
@@ -148,7 +130,6 @@ async fn dispatch_print(
 
 #[cfg(target_os = "windows")]
 async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
-    // The same pool and bound as printing: listing talks to the same service.
     let list = tokio::task::spawn_blocking(spool::list);
     match tokio::time::timeout(CALL_BOUND, list).await {
         Ok(Ok(list)) => list,
@@ -164,9 +145,6 @@ async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
 
 #[cfg(target_os = "windows")]
 mod spool {
-    //! winspool RAW passthrough, written against the windows 0.62 bindings.
-    //! Only these safe wrappers leave the mod.
-
     use windows::Win32::Foundation::{ERROR_INVALID_NAME, ERROR_INVALID_PRINTER_NAME};
     use windows::Win32::Graphics::Printing::{
         ClosePrinter, DOC_INFO_1W, EndDocPrinter, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
@@ -178,17 +156,12 @@ mod spool {
     use crate::backend::Printer;
     use crate::error::{ErrorKind, PdfExportError};
 
-    /// Level 4 names local printers and connections without querying the devices.
     const LEVEL_4: u32 = 4;
-    /// The spooler's size answer is external data; past this cap nothing is read from it.
     const ENUMERATION_CAP: usize = 1024 * 1024;
-    /// The same 1 MiB ceiling as ENUMERATION_CAP, counted in wide chars for a printer name.
     const DEFAULT_NAME_CAP: usize = ENUMERATION_CAP / 2;
-    /// RAW hands the bytes to the printer untouched; its firmware renders the PDF.
     const RAW_DATATYPE: &str = "RAW";
     const DEFAULT_JOB_NAME: &str = "PDF document";
 
-    /// Closes the spooler handle exactly once, even when a job fails midway.
     struct Spooler(PRINTER_HANDLE);
 
     impl Drop for Spooler {
@@ -198,8 +171,6 @@ mod spool {
         }
     }
 
-    /// Sends `pdf` to `printer` (the default when `None`) and returns the id
-    /// the spooler gave the last copy's job.
     pub(super) fn print(
         pdf: &[u8],
         printer: Option<&str>,
@@ -220,8 +191,6 @@ mod spool {
         // SAFETY: writes only through the out-pointer we own.
         match unsafe { OpenPrinterW(&wide_name, &mut handle, None) } {
             Ok(()) => {}
-            // Both codes mean no such printer: 123 for a malformed name, 1801
-            // when the spooler rejects a well-formed but unknown name.
             Err(e)
                 if e.code() == HRESULT::from_win32(ERROR_INVALID_NAME.0)
                     || e.code() == HRESULT::from_win32(ERROR_INVALID_PRINTER_NAME.0) =>
@@ -232,7 +201,6 @@ mod spool {
         }
         let handle = Spooler(handle);
 
-        // RAW passthrough has no copies field, so every copy is one spooled job.
         let mut job_id = 0;
         for _ in 0..copies {
             job_id = start_and_write(handle.0, &job_name, pdf)?;
@@ -240,8 +208,6 @@ mod spool {
         Ok(job_id)
     }
 
-    /// The printers the spooler knows, with the default marked. A machine
-    /// with none is an empty list, not an error: callers list to display.
     pub(super) fn list() -> Result<Vec<Printer>, PdfExportError> {
         let default = default_printer().ok();
         let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
@@ -259,7 +225,6 @@ mod spool {
             )
         };
         if needed == 0 {
-            // A probe with neither a size nor success is the spooler refusing to answer.
             return match probe {
                 Ok(()) => Ok(Vec::new()),
                 Err(e) => Err(backend(e)),
@@ -292,7 +257,6 @@ mod spool {
         let mut printers = Vec::with_capacity(count);
         for index in 0..count {
             // SAFETY: the offset stays inside the buffer, and read_unaligned
-            // tolerates the byte buffer's weaker alignment.
             let info = unsafe {
                 buffer
                     .as_ptr()
@@ -314,17 +278,13 @@ mod spool {
         Ok(printers)
     }
 
-    /// The user's default printer. Windows with no default set gets `NoPrinter`.
     fn default_printer() -> Result<String, PdfExportError> {
         let mut len = 0u32;
         // SAFETY: the probe passes no buffer, so only our out-pointer is touched.
         let probed = unsafe { GetDefaultPrinterW(None, &mut len) };
-        // However the probe answered, leaving no size means no default was reported.
         if !probed.as_bool() && len == 0 {
             return Err(PdfExportError::new(ErrorKind::NoPrinter));
         }
-        // A size answer past the cap is a misreport we refuse to allocate; this
-        // fails the default-printer query as Backend, not the whole listing.
         if len as usize > DEFAULT_NAME_CAP {
             return Err(backend(WindowsError::from_thread()));
         }
@@ -335,7 +295,6 @@ mod spool {
         if !filled.as_bool() {
             return Err(PdfExportError::new(ErrorKind::NoPrinter));
         }
-        // The length the spooler reports is external data; the terminator is found, not assumed.
         let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
         let name = String::from_utf16_lossy(&buffer[..end]);
         if name.is_empty() {
@@ -344,8 +303,6 @@ mod spool {
         Ok(name)
     }
 
-    /// Spools one job: start, all bytes, end. Ending runs even when the bytes
-    /// fail, so the spooler is not left holding a half-written job.
     fn start_and_write(
         handle: PRINTER_HANDLE,
         job_name: &str,
@@ -354,13 +311,11 @@ mod spool {
         let doc_name = HSTRING::from(job_name);
         let datatype = HSTRING::from(RAW_DATATYPE);
         let doc = DOC_INFO_1W {
-            // The spooler only reads these strings; PWSTR is the struct's declared type.
             pDocName: PWSTR::from_raw(doc_name.as_ptr().cast_mut()),
             pOutputFile: PWSTR::null(),
             pDatatype: PWSTR::from_raw(datatype.as_ptr().cast_mut()),
         };
         // SAFETY: the handle is open, level 1 matches DOC_INFO_1W, and the
-        // wide strings outlive the call.
         let job_id = unsafe { StartDocPrinterW(handle, 1, &doc) };
         if job_id == 0 {
             return Err(failed(WindowsError::from_thread()));
@@ -375,7 +330,6 @@ mod spool {
         }
     }
 
-    /// Writes every byte, moving by what the spooler reports it took.
     fn write_all(handle: PRINTER_HANDLE, pdf: &[u8]) -> Result<(), PdfExportError> {
         let mut offset = 0usize;
         while offset < pdf.len() {
@@ -383,14 +337,12 @@ mod spool {
             let len = remaining.min(u32::MAX as usize) as u32;
             let mut written = 0u32;
             // SAFETY: pointer and length describe the unwritten bytes; the
-            // spooler reports how many it took through `written`.
             let ok =
                 unsafe { WritePrinter(handle, pdf[offset..].as_ptr().cast(), len, &mut written) };
             if !ok.as_bool() {
                 return Err(failed(WindowsError::from_thread()));
             }
             if written == 0 {
-                // The spooler took nothing: stop instead of spinning on it.
                 return Err(PdfExportError::new(ErrorKind::PrintFailed));
             }
             offset += written as usize;
@@ -398,12 +350,10 @@ mod spool {
         Ok(())
     }
 
-    /// A failed print carries the spooler's own code.
     fn failed(error: WindowsError) -> PdfExportError {
         PdfExportError::with_status(ErrorKind::PrintFailed, i64::from(error.code().0))
     }
 
-    /// A failed listing carries the spooler's own code.
     fn backend(error: WindowsError) -> PdfExportError {
         PdfExportError::with_status(ErrorKind::Backend, i64::from(error.code().0))
     }

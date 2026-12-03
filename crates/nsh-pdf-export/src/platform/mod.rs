@@ -1,9 +1,3 @@
-//! The platform backends, one per target, and the helpers they share: the save dialog and the
-//! streamed save-to-path writer. Each bridge compiles on every host, so its refusals stay
-//! testable everywhere; a target with no bridge of its own gets [`UnsupportedBackend`].
-
-// Each bridge module is public so host tests construct its backend directly, as the platform
-// matrix has it; a target's own backend is the one `default_backend` hands out.
 pub mod android;
 pub mod apple;
 pub mod linux;
@@ -25,11 +19,8 @@ use crate::{
     options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions},
 };
 
-// Embedded so a text export needs no app font; the same bytes every bridge passes to build_pdf.
-// Copied from .refs/printpdf/examples/assets/fonts/RobotoMedium.ttf (printpdf 0.12.8).
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
-/// The backend of the target this build runs on.
 pub fn default_backend() -> &'static dyn Backend {
     #[cfg(target_vendor = "apple")]
     {
@@ -82,12 +73,9 @@ pub fn default_backend() -> &'static dyn Backend {
     }
 }
 
-/// The backend of a target with no bridge of its own. Creation and saving still work — they run
-/// the crate's own engine — while every platform-bound capability is not available.
 pub struct UnsupportedBackend;
 
 impl UnsupportedBackend {
-    /// A backend ready to answer; host tests construct this directly to exercise the refusals.
     pub fn new() -> Self {
         Self
     }
@@ -99,7 +87,6 @@ impl Default for UnsupportedBackend {
     }
 }
 
-/// The refusal every platform-bound capability answers.
 fn unavailable<T>() -> Result<T, PdfExportError> {
     Err(PdfExportError::new(ErrorKind::NotAvailable))
 }
@@ -114,8 +101,6 @@ impl Backend for UnsupportedBackend {
         source: &PdfSource,
         options: &ExportOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        // The returned future may not borrow arguments, so it owns its data. The app's font
-        // when given, the crate's otherwise; the engine rejects bytes it cannot read.
         let source = source.clone();
         let options = options.clone();
         let font = options.font.clone();
@@ -128,7 +113,6 @@ impl Backend for UnsupportedBackend {
         options: &ExportOptions,
         path: &Path,
     ) -> BackendFuture<'_, Result<PathBuf, PdfExportError>> {
-        // The returned future may not borrow arguments, so it owns its data.
         let source = source.clone();
         let options = options.clone();
         let path = path.to_path_buf();
@@ -166,31 +150,21 @@ impl Backend for UnsupportedBackend {
     }
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
-        // Creation is pure computation that settles on its own; there is nothing to cancel,
-        // and accepting the request keeps every cancel resolution coded and immediate.
         Box::pin(std::future::ready(Ok(())))
     }
 }
 
-/// Shows the system's save dialog, desktops only: `Ok(None)` is the user cancelling, and a
-/// dialog that cannot show — any platform without file dialogs — is not available.
 pub(crate) async fn save_dialog_path(
     suggested_name: &str,
 ) -> Result<Option<PathBuf>, PdfExportError> {
     let dialog = SaveDialog::new()
         .file_name(suggested_name)
         .filter(FileFilter::new("PDF", ["pdf"]));
-    // The dialog's own error text stays inside; no message leaves with a path in it.
     pick_save_path(dialog)
         .await
         .map_err(|_| PdfExportError::new(ErrorKind::NotAvailable))
 }
 
-/// Streams the source's PDF straight into `path`, the serialized bytes never held whole in
-/// memory on top of the document model — the answer to large documents the engine allows.
-/// Creates missing parents; where a runtime is running, the write goes through its blocking
-/// pool, off the async threads, and with none (a bare test, the web) it runs inline. Every
-/// write failure is `WriteFailed`; a panicked pool writer is the backend's own failure.
 pub(crate) async fn stream_pdf_to_path(
     source: &PdfSource,
     options: &ExportOptions,
@@ -209,7 +183,6 @@ pub(crate) async fn stream_pdf_to_path(
                 .await
             {
                 Ok(written) => written,
-                // A panicked writer: the join fails, and the write is the backend's to answer for.
                 Err(_) => Err(PdfExportError::new(ErrorKind::Backend)),
             };
         }
@@ -217,7 +190,6 @@ pub(crate) async fn stream_pdf_to_path(
     stream_to_file(&source, &options, font.as_deref(), &path)
 }
 
-/// The blocking write itself; the OS error text never enters the message.
 fn stream_to_file(
     source: &PdfSource,
     options: &ExportOptions,
@@ -250,8 +222,6 @@ mod tests {
 
     use super::*;
 
-    /// Runs `future` to its single answer on the test thread; these futures never yield
-    /// `Pending` before their answer.
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut context = Context::from_waker(Waker::noop());
         let mut future = Box::pin(future);
@@ -325,7 +295,6 @@ mod tests {
             "a real font-bearing PDF, not a stub"
         );
 
-        // A path under a file cannot be written to, whatever the platform calls the error.
         let under_file = path.join("deeper.pdf");
         let error = stream_pdf_to_path(
             &one_page(),
@@ -343,8 +312,6 @@ mod tests {
     #[tokio::test]
     async fn the_app_font_outranks_the_crate_font() {
         let backend = UnsupportedBackend::new();
-        // Bytes no parser reads must fail the call: the app's font is honored, not swapped
-        // for the crate's.
         let options = ExportOptions {
             font: Some(b"not a font".to_vec()),
             ..ExportOptions::default()

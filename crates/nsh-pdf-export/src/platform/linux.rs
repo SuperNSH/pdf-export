@@ -1,8 +1,3 @@
-//! The Linux backend. Printing and printer discovery call libcups through
-//! hand-declared FFI (no `-sys` crate); PDF creation, saving and the save
-//! dialog ride the shared helpers in [`super`]. The module compiles on
-//! every host so its off-Linux behaviour stays testable off Linux.
-
 use std::path::{Path, PathBuf};
 
 use crate::backend::{Backend, BackendFuture, Capability, PrintJob, Printer};
@@ -10,15 +5,11 @@ use crate::error::{ErrorKind, PdfExportError};
 use crate::export::build_pdf;
 use crate::options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions};
 
-/// Embedded so a text export needs no app font; the same bytes the core path passes to `build_pdf`.
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
-/// The Linux backend. Holds no state; the real libcups calls exist only
-/// under `target_os = "linux"`.
 pub struct LinuxBackend;
 
 impl LinuxBackend {
-    /// Builds the backend.
     pub fn new() -> Self {
         Self
     }
@@ -44,8 +35,6 @@ impl Backend for LinuxBackend {
         source: &PdfSource,
         options: &ExportOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        // The returned future may not borrow arguments, so it owns its data. The app's font
-        // when given, the crate's otherwise; the engine rejects bytes it cannot read.
         let source = source.clone();
         let options = options.clone();
         let font = options.font.clone();
@@ -104,14 +93,10 @@ impl Backend for LinuxBackend {
     }
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
-        // A CUPS request in flight cannot be pulled back mid-call in v1; the
-        // 30 s call bound resolves a stuck request on its own.
         Box::pin(async { Ok(()) })
     }
 }
 
-/// One blocking CUPS call resolves within this bound, so a hung daemon
-/// surfaces as `Timeout` from the bridge even with the front bound disabled.
 #[cfg(target_os = "linux")]
 const CALL_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -122,8 +107,6 @@ async fn dispatch_print(
     job_name: Option<String>,
     copies: u32,
 ) -> Result<PrintJob, PdfExportError> {
-    // CUPS calls block on the daemon, so they run on the blocking pool; a
-    // panic there resolves to `PrintFailed` instead of taking the runtime down.
     let job = tokio::task::spawn_blocking(move || {
         cups::print(&pdf, printer.as_deref(), job_name.as_deref(), copies)
     });
@@ -146,7 +129,6 @@ async fn dispatch_print(
 
 #[cfg(target_os = "linux")]
 async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
-    // The same pool and bound as printing: listing talks to the same daemon.
     let list = tokio::task::spawn_blocking(cups::list);
     match tokio::time::timeout(CALL_BOUND, list).await {
         Ok(joined) => joined.map_err(|_| PdfExportError::new(ErrorKind::Backend)),
@@ -161,23 +143,18 @@ async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
 
 #[cfg(target_os = "linux")]
 mod cups {
-    //! Hand-declared libcups FFI, checked against the CUPS 2.x headers that
-    //! Ubuntu's libcups2-dev ships. Only these safe wrappers leave the mod.
-
     use std::ffi::{CStr, CString, c_char, c_int};
     use std::ptr::{null, null_mut};
 
     use crate::backend::Printer;
     use crate::error::{ErrorKind, PdfExportError};
 
-    /// `cups_option_t`; the field order is the ABI, do not reorder.
     #[repr(C)]
     struct CupsOption {
         name: *mut c_char,
         value: *mut c_char,
     }
 
-    /// `cups_dest_t`; the field order is the ABI, do not reorder.
     #[repr(C)]
     struct CupsDest {
         name: *mut c_char,
@@ -187,19 +164,15 @@ mod cups {
         options: *mut CupsOption,
     }
 
-    /// Opaque `http_t`; only ever passed null, which is `CUPS_HTTP_DEFAULT`.
     #[repr(C)]
     struct Http {
         _private: [u8; 0],
     }
 
-    /// `cupsStartDocument` and `cupsWriteRequestData` report progress with it.
     const HTTP_STATUS_CONTINUE: c_int = 100;
-    /// `cupsFinishDocument` succeeds with this IPP status.
     const IPP_STATUS_OK: c_int = 0;
     const FORMAT_PDF: &CStr = c"application/pdf";
     const DEFAULT_JOB_NAME: &str = "PDF document";
-    /// CUPS streams fine at any chunk size; 64 KiB keeps memory flat.
     const WRITE_CHUNK: usize = 64 * 1024;
 
     #[link(name = "cups")]
@@ -240,8 +213,6 @@ mod cups {
         fn cupsLastError() -> c_int;
     }
 
-    /// Every printer CUPS knows and which one is the default. No reachable
-    /// destination is an empty list, not an error: callers list to display.
     pub(super) fn list() -> Vec<Printer> {
         let mut dests: *mut CupsDest = null_mut();
         // SAFETY: writes only through the out-pointer we own.
@@ -266,8 +237,6 @@ mod cups {
         printers
     }
 
-    /// Sends `pdf` to `printer` (the default when `None`) as one document
-    /// and returns the job id CUPS assigned.
     pub(super) fn print(
         pdf: &[u8],
         printer: Option<&str>,
@@ -292,7 +261,6 @@ mod cups {
         let num_options = if copies == 1 {
             0
         } else {
-            // A formatted u32 holds no interior NUL, so this cannot fail.
             let value = CString::new(copies.to_string()).expect("no NUL in a formatted u32");
             // SAFETY: options starts as CUPS' empty list (null) per contract.
             unsafe { cupsAddOption(c"copies".as_ptr(), value.as_ptr(), 0, &mut options) }
@@ -345,8 +313,6 @@ mod cups {
         Ok(job_id)
     }
 
-    /// The printer to target: `printer` by name, else CUPS' default. `None`
-    /// also covers a named printer CUPS does not know.
     fn destination(printer: Option<&CStr>) -> Result<Option<CString>, PdfExportError> {
         let mut dests: *mut CupsDest = null_mut();
         // SAFETY: writes only through the out-pointer we own.
@@ -380,8 +346,6 @@ mod cups {
         Ok(name)
     }
 
-    /// Reports `status` as `PrintFailed` after a best-effort job cancel; a
-    /// failed cancel of a broken job is not itself worth an error.
     fn cancelled(name: *const c_char, job_id: i32, status: c_int) -> PdfExportError {
         // SAFETY: name still points at a valid C string for this call.
         unsafe { cupsCancelJob(name, job_id) };

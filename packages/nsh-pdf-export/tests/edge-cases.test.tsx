@@ -11,12 +11,10 @@ function source(pages = 1): PdfSource {
 
 const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
 
-/** Real timers: the memory backend answers after `delayMs`, so tests wait them out. */
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** The calls a memory backend took, one method name per entry. */
 function methods(backend: MemoryBackend): string[] {
   return backend.calls().map((call) => call.method);
 }
@@ -66,7 +64,6 @@ test("save_pdf_to_unwritable_path_is_write_failed", async () => {
 });
 
 test("save_dialog_cancel_is_cancelled", async () => {
-  // A picked path of null is the user closing the dialog, so nothing is written.
   const backend = memoryBackend({ pickSavePath: [null] });
   const pdf = new PdfExport(backend);
   await expect(pdf.savePdfWithDialog(source(), {}, "report.pdf")).rejects.toMatchObject({
@@ -104,7 +101,6 @@ test("cancel_and_late_answer_resolves_once_cancelled", async () => {
   const op = pdf.createPdf(source());
   await pdf.cancel();
   await expect(op).rejects.toMatchObject({ code: "ERR_PDF_EXPORT_CANCELLED" });
-  // The scripted answer still arrives; it must land on the settled call and disturb nothing.
   await wait(200);
   expect(methods(backend)).toEqual(["createPdf", "cancel"]);
   const next = await pdf.createPdf(source());
@@ -113,7 +109,6 @@ test("cancel_and_late_answer_resolves_once_cancelled", async () => {
 });
 
 test("bounded_wait_is_timeout_never_hangs", async () => {
-  // The backend answers after 400ms; the bound gives up at 60ms, and the gate reopens.
   const backend = memoryBackend({ delayMs: 400 });
   const pdf = new PdfExport(backend).withTimeoutMs(60);
   const timedOut = pdf.createPdf(source());
@@ -121,7 +116,6 @@ test("bounded_wait_is_timeout_never_hangs", async () => {
   expect(methods(backend)).toEqual(["createPdf", "cancel"]);
   await wait(500);
   expect(methods(backend)).toEqual(["createPdf", "cancel"]);
-  // The gate reopened: the same instance takes the next call once its bound allows it through.
   const after = await pdf.withTimeoutMs(5_000).createPdf(source());
   expect(after.byteLength).toBeGreaterThan(0);
 });
@@ -151,7 +145,6 @@ test("print_to_unknown_printer_is_no_printer", async () => {
 });
 
 test("in_progress_cleared_when_operation_settles", async () => {
-  // The first call fails, and the very next one starts instead of answering InProgress.
   const backend = memoryBackend({ createPdf: [{ error: "ERR_PDF_EXPORT_BACKEND" }] });
   const pdf = new PdfExport(backend);
   await expect(pdf.createPdf(source())).rejects.toMatchObject({

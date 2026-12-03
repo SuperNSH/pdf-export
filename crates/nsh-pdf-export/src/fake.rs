@@ -1,6 +1,3 @@
-//! A backend with scripted answers and a delay. Tests use it, and so can an app that runs
-//! without a platform behind it. Every call is logged, in the order it came.
-
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -14,35 +11,35 @@ use crate::{
     options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions},
 };
 
-/// The bytes the fake hands out as a PDF: the header of one, and nothing else.
 const FAKE_PDF: &[u8] = b"%PDF-1.4";
 
-/// One call the backend was asked, with what it was asked with.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum FakeCall {
-    /// A support query.
-    Supports { capability: Capability },
-    /// A render to bytes.
+    Supports {
+        capability: Capability,
+    },
     CreatePdf {
         source: PdfSource,
         options: ExportOptions,
     },
-    /// A render written to a path.
     SavePdf {
         source: PdfSource,
         options: ExportOptions,
         path: PathBuf,
     },
-    /// The system's save dialog.
-    PickSavePath { suggested_name: String },
-    /// An HTML conversion.
-    ConvertHtml { html: String, options: HtmlOptions },
-    /// A print.
-    PrintPdf { pdf: Vec<u8>, options: PrintOptions },
-    /// A printer listing.
+    PickSavePath {
+        suggested_name: String,
+    },
+    ConvertHtml {
+        html: String,
+        options: HtmlOptions,
+    },
+    PrintPdf {
+        pdf: Vec<u8>,
+        options: PrintOptions,
+    },
     ListPrinters,
-    /// A cancel.
     Cancel,
 }
 
@@ -59,19 +56,12 @@ struct FakeState {
     jobs: i64,
 }
 
-/// A backend whose answers the test scripts and whose every call it logs.
-///
-/// Each method answers from its own queue, or its default when the queue is empty, after the
-/// delay. The queue entry is taken when the call arrives — as a timer fires however its caller
-/// ends — so an answer is consumed exactly once, even by a caller that stopped waiting.
-/// Clones share one state.
 #[derive(Clone)]
 pub struct FakeBackend {
     state: Arc<Mutex<FakeState>>,
 }
 
 impl FakeBackend {
-    /// A backend answering `capabilities`, with no delay and every queue empty.
     pub fn new(capabilities: &[Capability]) -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeState {
@@ -93,47 +83,38 @@ impl FakeBackend {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sets how long every answer waits before it resolves.
     pub fn set_delay(&self, delay: Duration) {
         self.lock().delay = delay;
     }
 
-    /// Scripts the next `create_pdf` answer.
     pub fn queue_create(&self, answer: Result<Vec<u8>, PdfExportError>) {
         self.lock().create.push_back(answer);
     }
 
-    /// Scripts the next `save_pdf` answer.
     pub fn queue_save(&self, answer: Result<PathBuf, PdfExportError>) {
         self.lock().save.push_back(answer);
     }
 
-    /// Scripts the next `pick_save_path` answer.
     pub fn queue_pick(&self, answer: Result<Option<PathBuf>, PdfExportError>) {
         self.lock().pick.push_back(answer);
     }
 
-    /// Scripts the next `convert_html` answer.
     pub fn queue_convert(&self, answer: Result<Vec<u8>, PdfExportError>) {
         self.lock().convert.push_back(answer);
     }
 
-    /// Scripts the next `print_pdf` answer.
     pub fn queue_print(&self, answer: Result<PrintJob, PdfExportError>) {
         self.lock().print.push_back(answer);
     }
 
-    /// Scripts the next `list_printers` answer.
     pub fn queue_printers(&self, answer: Result<Vec<Printer>, PdfExportError>) {
         self.lock().printers.push_back(answer);
     }
 
-    /// Every call so far, in the order they came.
     pub fn calls(&self) -> Vec<FakeCall> {
         self.lock().log.clone()
     }
 
-    /// Takes the call's scripted answer, or `None` to answer the default.
     fn scripted<T>(
         queue: &mut VecDeque<Result<T, PdfExportError>>,
     ) -> Option<Result<T, PdfExportError>> {
@@ -141,8 +122,6 @@ impl FakeBackend {
     }
 }
 
-/// Waits `delay`, where a clock exists; wasm32 has no runtime to drive a timer, so there it
-/// resolves at once — the delay is only simulated on hosts.
 async fn after_delay(delay: Duration) {
     #[cfg(not(target_arch = "wasm32"))]
     tokio::time::sleep(delay).await;
@@ -378,7 +357,6 @@ mod tests {
                 .unwrap(),
             vec![1, 2, 3]
         );
-        // The queue is empty again: the default answers.
         assert!(
             fake.create_pdf(&source, &ExportOptions::default())
                 .await
@@ -394,7 +372,6 @@ mod tests {
         fake.queue_create(Ok(vec![9, 9]));
         let source = PdfSource::text("Report", vec!["line".to_owned()]);
         let given_up = fake.create_pdf(&source, &ExportOptions::default());
-        // The answer left its queue with the call; dropping the future abandons only the wait.
         drop(given_up);
         fake.set_delay(Duration::ZERO);
         assert_eq!(

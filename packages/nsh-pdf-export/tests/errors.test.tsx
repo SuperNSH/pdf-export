@@ -13,7 +13,6 @@ function source(): PdfSource {
   return { kind: "text", title: "Report", pages: [{ lines: ["a line of text"] }] };
 }
 
-/** The coded error a call rejects with, so its message can be checked. */
 async function rejection(promise: Promise<unknown>): Promise<PdfExportError> {
   try {
     await promise;
@@ -23,7 +22,6 @@ async function rejection(promise: Promise<unknown>): Promise<PdfExportError> {
   throw new Error("the call must reject");
 }
 
-// The contract's table: every code carries this message, word for word.
 const MESSAGES: Record<PdfExportErrorCode, string> = {
   ERR_PDF_EXPORT_NOT_AVAILABLE: "PDF export is not available on this platform.",
   ERR_PDF_EXPORT_NOT_SUPPORTED: "This capability is not supported here yet.",
