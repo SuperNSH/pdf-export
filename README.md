@@ -52,7 +52,7 @@ nsh-pdf-export = "0.1"
 ```
 
 ```rust
-use nsh_pdf_export::{ExportOptions, PageText, PdfExport, PdfSource};
+use nsh_pdf_export::{ExportOptions, PdfExport, PdfSource};
 
 let source = PdfSource::text("Notes", vec!["Hello PDF".into()]);
 let export = PdfExport::with_default_backend();
