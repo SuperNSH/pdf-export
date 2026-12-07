@@ -7,7 +7,7 @@ import {
   type PdfExportErrorCode,
   type PdfExportError,
   type PdfSource,
-} from "../src";
+} from "nsh-pdf-export";
 
 function source(): PdfSource {
   return { kind: "text", title: "Report", pages: [{ lines: ["a line of text"] }] };

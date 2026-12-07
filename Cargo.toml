@@ -1,10 +1,48 @@
-[workspace]
-members = ["crates/nsh-pdf-export"]
-resolver = "3"
-
-[workspace.package]
+[package]
+name = "nsh-pdf-export"
+description = "Creating PDFs from app content, and printing where the platform allows"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/SuperNSH/pdf-export"
 authors = ["hmziqrs"]
+readme = "README.md"
+keywords = ["nshm", "nsh", "pdf", "export", "printing"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**", "/assets/**"]
+
+[workspace]
+exclude = ["examples"]
+resolver = "3"
+
+[lib]
+name = "nsh_pdf_export"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22.1"
+nsh-core = "0.8.1"
+printpdf = { version = "0.12.8", default-features = false }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "time", "macros"] }
+
+[target.'cfg(any(target_vendor = "apple", target_os = "android", target_os = "windows", target_os = "linux"))'.dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError", "NSString"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "UIPrintInfo", "UIPrintInteractionController"] }
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+ndk-context = "0.1.1"
+libc = "0.2.191"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+
+[dev-dependencies]
+serde_json = "1.0.145"
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }

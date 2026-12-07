@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { memoryBackend, PdfExport, type MemoryBackend, type PdfSource } from "../src";
+import { memoryBackend, PdfExport, type MemoryBackend, type PdfSource } from "nsh-pdf-export";
 
 function source(pages = 1): PdfSource {
   return {

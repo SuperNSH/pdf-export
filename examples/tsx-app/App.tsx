@@ -1,5 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
-import { memoryBackend, PdfExport, PdfExportError, type PdfSource } from "./src";
+import { memoryBackend, PdfExport, PdfExportError, type PdfSource } from "nsh-pdf-export";
 
 const backend = memoryBackend();
 const pdf = new PdfExport(backend);
