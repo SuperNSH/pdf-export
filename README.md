@@ -83,13 +83,13 @@ After `nsh add nsh-pdf-export`, import as below. From a local checkout instead, 
 
 ```tsx
 import { mount, Text, View } from "nsh";
-import { PdfExport, PdfExportError } from "nsh-pdf-export";
+import { PdfExport, PdfExportError, type PdfSource } from "nsh-pdf-export";
 
 const pdf = new PdfExport();
 
 function App() {
   const saveNotes = () => {
-    const source = { kind: "text", title: "Notes", pages: [{ lines: ["Hello PDF"] }] };
+    const source: PdfSource = { kind: "text", title: "Notes", pages: [{ lines: ["Hello PDF"] }] };
     pdf.savePdf(source, undefined, "notes.pdf").then(
       (path) => console.log(path),
       (error: unknown) =>
@@ -118,7 +118,7 @@ Every rejection settles as a `PdfExportError` with a `code` such as `ERR_PDF_EXP
 - `examples/demo/`: the NSH demo app packaged for all nine targets.
 - `examples/tsx-app/`: the TSX example and test suite.
 - `examples/rust-app/`: the Rust example and headless test.
-- `assets/`: the test font the engine tests render with.
+- `assets/`: the vendored font the engine embeds when the app supplies none; the tests render with it too.
 - `docs/`: `brief.md`, `goals.md`, `decisions.md`, `parity.md`.
 
 ## Platforms
