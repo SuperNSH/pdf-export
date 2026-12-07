@@ -8,12 +8,12 @@ runs below are the evidence. **Out of v1** marks a deliberate gap recorded here,
 item. **Compile-checked only** marks native printing (iOS, Windows, Linux): CI builds those
 bridges, but no runner has a printer or device, so no print job has ever been sent.
 
-Evidence: the CI workflow on `master` (NSH 0.6.0) — format, rust on ubuntu/macos/windows,
+Evidence: the CI workflow on `master` (NSH 0.8.1) — format, rust on ubuntu/macos/windows,
 check for the iOS, Android and wasm targets, and typescript. The latest green run is listed at
 https://github.com/SuperNSH/pdf-export/actions/workflows/ci.yml.
 
-"Ours" is the identically named API in `crates/nsh-pdf-export` (Rust) and
-`packages/nsh-pdf-export` (TS). Errors are cited by kind name; codes and wording live in
+"Ours" is the identically named API in the root crate (Rust, `src/`) and
+`tsx/` (TS). Errors are cited by kind name; codes and wording live in
 `error.rs` / `errors.ts`.
 
 ## printing (Dart, DavBfr/dart_pdf)

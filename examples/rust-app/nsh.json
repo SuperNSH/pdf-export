@@ -1,0 +1,8 @@
+{
+  "name": "nsh-pdf-export rust",
+  "id": "dev.supernsh.pdf-export.rust",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}
