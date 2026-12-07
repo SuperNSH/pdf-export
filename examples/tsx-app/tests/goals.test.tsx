@@ -5,7 +5,7 @@ import {
   sizeMm,
   systemDefault,
   type PdfSource,
-} from "../src";
+} from "nsh-pdf-export";
 
 const PDF_HEADER = "%PDF-";
 
