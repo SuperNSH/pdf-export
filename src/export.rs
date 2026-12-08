@@ -7,10 +7,13 @@ use std::{
 
 use tokio::sync::oneshot;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::options::size_mm;
+
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
     error::{ErrorKind, PdfExportError},
-    options::{ExportOptions, HtmlOptions, PageSize, PdfSource, PrintOptions, size_mm},
+    options::{ExportOptions, HtmlOptions, PageSize, PdfSource, PrintOptions},
     platform,
 };
 
@@ -273,10 +276,14 @@ fn check_source(source: &PdfSource, options: &ExportOptions) -> Result<(), PdfEx
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const FONT_SIZE_PT: f32 = 12.0;
+#[cfg(not(target_arch = "wasm32"))]
 const LEADING_PT: f32 = 16.8;
+#[cfg(not(target_arch = "wasm32"))]
 const MARGIN_MM: f32 = 15.0;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn layout_document(
     source: &PdfSource,
     options: &ExportOptions,
@@ -327,8 +334,16 @@ pub(crate) async fn build_pdf(
     options: &ExportOptions,
     font: Option<&[u8]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    let document = layout_document(source, options, font)?;
-    Ok(document.save(&printpdf::PdfSaveOptions::default(), &mut Vec::new()))
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, options, font);
+        Err(PdfExportError::new(ErrorKind::NotAvailable))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let document = layout_document(source, options, font)?;
+        Ok(document.save(&printpdf::PdfSaveOptions::default(), &mut Vec::new()))
+    }
 }
 
 pub(crate) fn write_pdf_to_writer(
@@ -337,29 +352,39 @@ pub(crate) fn write_pdf_to_writer(
     font: Option<&[u8]>,
     writer: &mut dyn std::io::Write,
 ) -> Result<(), PdfExportError> {
-    use std::io::Write as _;
-    let document = layout_document(source, options, font)?;
-    let mut writer = RecordingWrite {
-        inner: writer,
-        error: None,
-    };
-    document.save_writer(
-        &mut writer,
-        &printpdf::PdfSaveOptions::default(),
-        &mut Vec::new(),
-    );
-    let _ = writer.flush();
-    match writer.error {
-        Some(_) => Err(PdfExportError::new(ErrorKind::WriteFailed)),
-        None => Ok(()),
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, options, font, writer);
+        Err(PdfExportError::new(ErrorKind::NotAvailable))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::Write as _;
+        let document = layout_document(source, options, font)?;
+        let mut writer = RecordingWrite {
+            inner: writer,
+            error: None,
+        };
+        document.save_writer(
+            &mut writer,
+            &printpdf::PdfSaveOptions::default(),
+            &mut Vec::new(),
+        );
+        let _ = writer.flush();
+        match writer.error {
+            Some(_) => Err(PdfExportError::new(ErrorKind::WriteFailed)),
+            None => Ok(()),
+        }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct RecordingWrite<'a> {
     inner: &'a mut dyn std::io::Write,
     error: Option<std::io::Error>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::io::Write for RecordingWrite<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self.inner.write(buf) {
@@ -382,7 +407,7 @@ impl std::io::Write for RecordingWrite<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::time::Instant;
 

@@ -2,10 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::{Backend, BackendFuture, Capability, PrintJob, Printer};
 use crate::error::{ErrorKind, PdfExportError};
-use crate::export::build_pdf;
 use crate::options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions};
-
-const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
 #[derive(Default)]
 pub struct WebBackend;
@@ -21,35 +18,25 @@ fn not_available<T>() -> BackendFuture<'static, Result<T, PdfExportError>> {
 }
 
 impl Backend for WebBackend {
-    fn supports(&self, capability: Capability) -> bool {
-        matches!(capability, Capability::CreatePdf | Capability::SaveToPath)
+    fn supports(&self, _capability: Capability) -> bool {
+        false
     }
 
     fn create_pdf(
         &self,
-        source: &PdfSource,
-        options: &ExportOptions,
+        _source: &PdfSource,
+        _options: &ExportOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        let source = source.clone();
-        let options = options.clone();
-        let font = options.font.clone();
-        Box::pin(async move { build_pdf(&source, &options, font.as_deref().or(Some(FONT))).await })
+        not_available()
     }
 
     fn save_pdf(
         &self,
-        source: &PdfSource,
-        options: &ExportOptions,
-        path: &Path,
+        _source: &PdfSource,
+        _options: &ExportOptions,
+        _path: &Path,
     ) -> BackendFuture<'_, Result<PathBuf, PdfExportError>> {
-        let source = source.clone();
-        let options = options.clone();
-        let path = path.to_path_buf();
-        let font = options.font.clone();
-        Box::pin(async move {
-            super::stream_pdf_to_path(&source, &options, font.as_deref().or(Some(FONT)), &path)
-                .await
-        })
+        not_available()
     }
 
     fn pick_save_path(
@@ -112,17 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn supports_reports_the_web_matrix() {
+    fn supports_reports_no_capabilities_on_web() {
         let backend = WebBackend::new();
-        assert!(backend.supports(Capability::CreatePdf));
-        assert!(backend.supports(Capability::SaveToPath));
-        for unavailable in [
-            Capability::SaveDialog,
-            Capability::ConvertHtml,
-            Capability::Print,
-            Capability::ListPrinters,
-        ] {
-            assert!(!backend.supports(unavailable));
+        for capability in Capability::ALL {
+            assert!(!backend.supports(capability));
         }
     }
 
@@ -167,29 +147,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_pdf_builds_bytes_with_the_crate_font() {
-        let bytes = WebBackend::new()
+    async fn create_pdf_is_not_available() {
+        let error = WebBackend::new()
             .create_pdf(&one_page(), &ExportOptions::default())
             .await
-            .expect("creation must build");
-        assert!(bytes.starts_with(b"%PDF-"));
+            .expect_err("web creation must refuse");
+        assert!(matches!(error.kind(), ErrorKind::NotAvailable));
+        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_AVAILABLE");
     }
 
     #[tokio::test]
-    async fn save_pdf_to_a_file_as_parent_is_write_failed() {
+    async fn save_pdf_is_not_available() {
         let root = std::env::temp_dir().join("nsh-pdf-export-web-save");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("temp dir must create");
-        let blocker = root.join("blocker");
-        std::fs::write(&blocker, b"not a directory").expect("blocker must create");
-        let target = blocker.join("doc.pdf");
+        let path = root.join("doc.pdf");
         let error = WebBackend::new()
-            .save_pdf(&one_page(), &ExportOptions::default(), &target)
+            .save_pdf(&one_page(), &ExportOptions::default(), &path)
             .await
-            .expect_err("the save must refuse under a file parent");
-        assert!(matches!(error.kind(), ErrorKind::WriteFailed));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_WRITE_FAILED");
-        let _ = std::fs::remove_dir_all(&root);
+            .expect_err("web saving must refuse");
+        assert!(matches!(error.kind(), ErrorKind::NotAvailable));
+        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_AVAILABLE");
+        assert!(!path.exists(), "the web backend writes no file");
     }
 
     #[test]

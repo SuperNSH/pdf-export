@@ -4,7 +4,7 @@ Creating PDFs from app content, and printing where the platform allows, for [Nat
 
 What it does:
 
-- Builds a real PDF from the app's own content. v1 takes pages of text; [`printpdf`](https://crates.io/crates/printpdf) renders them, so creation works on every target the crate compiles for, web included.
+- Builds a real PDF from the app's own content. v1 takes pages of text; [`printpdf`](https://crates.io/crates/printpdf) renders them, so creation works on every native target; the web backend reports `ERR_PDF_EXPORT_NOT_AVAILABLE` until printpdf supports NSH's wasm getrandom ABI.
 - Saves the PDF to a path the app names, or through the desktop save dialog.
 - Prints where the platform allows — iOS, Windows, Linux — and refuses with a stable code where it does not.
 - Runs one operation at a time per instance. Every call resolves exactly once: a result, a coded failure, or a cancel. Nothing hangs.
@@ -25,7 +25,7 @@ The TSX imports are `nsh-pdf-export`, `nsh-pdf-export/rust` and `nsh-pdf-export/
 
 ## Try the demo
 
-The demo in `examples/demo` creates a PDF from two pages of text, then saves it through the platform's dialog. Open it on the web at https://supernsh.github.io/pdf-export/ (creation works there; saving reports `ERR_PDF_EXPORT_NOT_AVAILABLE`), or download a build of the latest `master`:
+The demo in `examples/demo` creates a PDF from two pages of text, then saves it through the platform's dialog. Open it on the web at https://supernsh.github.io/pdf-export/ (creation and saving report `ERR_PDF_EXPORT_NOT_AVAILABLE` there), or download a build of the latest `master`:
 
 | Platform | Download |
 |---|---|
@@ -132,16 +132,17 @@ What each capability does on each platform in v1:
 | Windows | yes | yes | yes (winspool RAW passthrough) | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
 | Linux | yes | yes | yes (CUPS) | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
 | Android | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` in v1 | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Web | yes; `saveToPath` is `ERR_PDF_EXPORT_WRITE_FAILED` when the host has no backing filesystem | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
+| Web | `ERR_PDF_EXPORT_NOT_AVAILABLE`; printpdf does not support NSH's wasm getrandom ABI yet | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
 
 Printing takes PDF bytes and a `PrintOptions` (`printerName`, `jobName`, `copies` 1..=999); `listPrinters()` works on Windows and Linux only. On a target no bridge knows, creation still works and platform-only capabilities resolve `ERR_PDF_EXPORT_NOT_AVAILABLE`.
 
 Limits:
 
 - **v1 is text-only.** `PdfSource` carries `kind: "text"`. `convertHtml` resolves `ERR_PDF_EXPORT_NOT_SUPPORTED` on every native platform — no engine is wired in v1; `docs/parity.md` records it — and `ERR_PDF_EXPORT_NOT_AVAILABLE` on the web.
+- **Web creation and saving are unavailable in v1.** `createPdf` and `savePdf` resolve `ERR_PDF_EXPORT_NOT_AVAILABLE` on wasm: printpdf 0.12.9 pulls rand/getrandom, and NSH 0.8.1's web build selects getrandom's `custom` backend inside printpdf's own wasm module where the symbol is not defined. The web demo still packages and shows the code. `docs/decisions.md` records the boundary.
 - **macOS and Android do not print in v1.** Android's `PrintManager` needs a Java `PrintDocumentAdapter` an NSH app cannot ship; macOS printing waits for a reason to wire it.
 - **Fonts.** The app's own TTF/OTF bytes ride in `ExportOptions.font` (`Uint8Array`, base64 at the native boundary); unset uses the crate's vendored font, and bytes that will not parse resolve `ERR_PDF_EXPORT_FONT_INVALID`. A backend with no font at all resolves `ERR_PDF_EXPORT_FONT_NOT_FOUND`.
-- **Saves stream.** `savePdf` runs the serializer straight into the file, so the serialized PDF is never held whole on top of the document model; a stream that fails mid-write resolves `ERR_PDF_EXPORT_WRITE_FAILED`. The document model itself is still laid out in memory — the engine's boundary, recorded in `docs/decisions.md`.
+- **Saves stream.** On native targets, `savePdf` runs the serializer straight into the file, so the serialized PDF is never held whole on top of the document model; a stream that fails mid-write resolves `ERR_PDF_EXPORT_WRITE_FAILED`. The document model itself is still laid out in memory — the engine's boundary, recorded in `docs/decisions.md`.
 - **One operation at a time per instance.** A second concurrent call resolves `ERR_PDF_EXPORT_IN_PROGRESS` and the first is unaffected. A second instance runs a second export concurrently.
 - **Every operation is bounded.** 30 seconds by default; `withTimeoutMs` (Rust: `with_timeout`) replaces it. Expiry resolves `ERR_PDF_EXPORT_TIMEOUT`, and `cancel()` is attempted on the backend.
 - **No error message holds user data.** Not the html, not the path, not the printer name.

@@ -4,7 +4,7 @@ What this library is for, what "done" means, and the list the tests are named ag
 
 ## Goals
 
-1. **Create PDFs from app content.** The app supplies pages of text — v1 is text-only (`PdfSource { kind: "text", title, pages }`) — and the library renders them with `printpdf` 0.12.8, default features off, through the ops-based API (`PdfDocument` + `PdfPage` + `Op` text items). Creation is pure Rust, so `createPdf` and `saveToPath` work on every target the crate compiles for, web included. The engine needs font bytes: the app's own ride in `ExportOptions.font`, unset falls back to the crate's vendored font, and bytes that will not parse are `FontInvalid`.
+1. **Create PDFs from app content.** The app supplies pages of text — v1 is text-only (`PdfSource { kind: "text", title, pages }`) — and the library renders them with `printpdf` 0.12.8, default features off, through the ops-based API (`PdfDocument` + `PdfPage` + `Op` text items). Creation is pure Rust, so `createPdf` and `saveToPath` work on every native target; the web backend answers `NotAvailable` until printpdf supports NSH's wasm getrandom ABI (decisions.md, item 8). The engine needs font bytes: the app's own ride in `ExportOptions.font`, unset falls back to the crate's vendored font, and bytes that will not parse are `FontInvalid`.
 2. **Print where the platform allows.** iOS prints through `UIPrintInteractionController`, Windows through winspool's RAW passthrough, Linux through CUPS. macOS, Android and the web refuse with a code in v1 (`NotSupported` / `NotAvailable`), never a hang.
 3. **One API, two languages.** The Rust crate `nsh_pdf_export` at the repo root and the TypeScript package `nsh-pdf-export` at `tsx/` expose the same names with the same behaviour: `createPdf`, `savePdf`, `savePdfWithDialog`, `convertHtml`, `printPdf`, `listPrinters`, `cancel`, `supports`. The repo is laid out like the other SuperNSH libraries: the root `Cargo.toml` is the library package with `[workspace] exclude = ["examples"]`, the TypeScript in `tsx/`, tests in `tests/`, examples in `examples/`, docs in `docs/`, CI in `.github/workflows/`.
 4. **Everything is testable without a device.** Platform work sits behind the `Backend` trait (`supports`, `create_pdf`, `save_pdf`, `pick_save_path`, `convert_html`, `print_pdf`, `list_printers`, `cancel`). `FakeBackend` (Rust, `fake.rs`) and `memoryBackend` (TS, `memory.ts`) script per-method outcomes, delays and a call log, so every rule below runs on every CI runner.
@@ -18,9 +18,9 @@ What this library is for, what "done" means, and the list the tests are named ag
 | Windows | yes | yes | yes | yes | `NotSupported` |
 | Linux | yes | yes | yes | yes | `NotSupported` |
 | Android | yes | `NotSupported` | `NotSupported` (v1) | `NotSupported` | `NotSupported` |
-| Web | yes; `saveToPath` is `WriteFailed` when the host has no backing filesystem | `NotAvailable` | `NotAvailable` | `NotAvailable` | `NotAvailable` |
+| Web | `NotAvailable` (printpdf does not support NSH's wasm getrandom ABI yet) | `NotAvailable` | `NotAvailable` | `NotAvailable` | `NotAvailable` |
 
-On a target the crate compiles for but no bridge knows, the unsupported backend answers: creation still works, and platform-only capabilities resolve `NotAvailable`. `docs/parity.md` restates this per API with the test that covers it.
+On a target the crate compiles for but no bridge knows, the unsupported backend answers: creation still works, and platform-only capabilities resolve `NotAvailable`. The web bridge is known and creation/saving are unavailable there in v1. `docs/parity.md` restates this per API with the test that covers it.
 
 ## Acceptance criteria
 
