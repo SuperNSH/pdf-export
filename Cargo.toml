@@ -43,6 +43,13 @@ libc = "0.2.191"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Foundation"] }
 
+# NSH 0.8's web runtime was built with wasm-bindgen 0.2.129; a caret range breaks its
+# function table check. getrandom 0.4 needs the JS backend to link for wasm32-unknown-unknown.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "=0.3.106"
+wasm-bindgen = "=0.2.129"
+
 [dev-dependencies]
 serde_json = "1.0.145"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }

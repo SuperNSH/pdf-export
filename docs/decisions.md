@@ -25,8 +25,9 @@ None.
    before pinning, closing the brief's research note. Every direct dependency is permissive —
    MIT, Apache-2.0, or an either/or of those with Zlib — so the crate's MIT license holds:
    nsh-core 0.8.1 Apache-2.0; printpdf MIT (requirement `0.12.8`, lock resolves 0.12.9);
-   thiserror, base64, serde_json (dev), jni, ndk-context, libc, windows MIT OR Apache-2.0;
-   tokio, objc2, objc2-foundation, block2 MIT; objc2-ui-kit and dispatch2 Zlib OR Apache-2.0 OR MIT.
+   thiserror, base64, serde_json (dev), jni, ndk-context, libc, windows, getrandom, js-sys,
+   wasm-bindgen MIT OR Apache-2.0; tokio, objc2, objc2-foundation, block2 MIT; objc2-ui-kit and
+   dispatch2 Zlib OR Apache-2.0 OR MIT.
 6. **App fonts and streamed saves.** `ExportOptions.font` carries an app's own TTF/OTF bytes
    through the public API (the crate's vendored Roboto Medium when unset; unparseable bytes
    answer `ERR_PDF_EXPORT_FONT_INVALID`), and `save_pdf` streams printpdf's serializer
@@ -34,3 +35,8 @@ None.
    document model. The model itself is still laid out in memory — page-by-page streaming
    needs an engine lopdf does not offer; that is the honest boundary of "stream pages" here.
 
+7. **Web build pins.** NSH 0.8's web runtime was built with wasm-bindgen 0.2.129 and js-sys
+   0.3.106; its function-table check rejects the 0.2.130 / 0.3.107 pair a caret range
+   resolves, so both are pinned exactly. printpdf 0.12.9 pulls rand 0.10, whose getrandom 0.4
+   has no wasm32-unknown-unknown backend unless the `wasm_js` feature is on, so the crate
+   enables it from the wasm target block. Both are build workarounds, not API choices.
