@@ -9,6 +9,7 @@ Hard rules for humans and coding agents in this repo.
 - Dead code is deleted. No speculative abstractions.
 - Keep the Rust and TypeScript versions' semantics the same. A behavior change lands in both, with a test in both.
 - An operation resolves exactly once: success, a coded failure, or a cancel. It never hangs.
+- Web: `createPdf` and `savePdf` answer `ERR_PDF_EXPORT_NOT_AVAILABLE`; printpdf does not support NSH's wasm getrandom ABI yet, so keep it out of the wasm build.
 - No error message carries user data: not the html, not the path, not the printer name.
 - Status claims in README and docs must match what CI runs. A claim with no passing run is unverified.
 - The main branch is `master`.

@@ -59,8 +59,9 @@ Reference: `.refs/react-native-html-to-pdf/src/NativeHtmlToPdf.ts`.
 
 ## printpdf (the creation engine we embed)
 
-`printpdf 0.12.8` with default features off (decisions.md, item 3): the ops-based API needs
-none of the `html` feature's layout engine or fontconfig. `build_pdf` maps onto it:
+`printpdf 0.12.8` with default features off on native targets (decisions.md, items 3 and 8):
+the ops-based API needs none of the `html` feature's layout engine or fontconfig. `build_pdf`
+maps onto it on native targets; on wasm it answers `NotAvailable`.
 
 | printpdf | `build_pdf` |
 |---|---|
@@ -80,11 +81,11 @@ per-instance bound expires (`Timeout`) — never a hang.
 
 | Method | macOS | Windows | Linux | iOS | Android | web | Status |
 |---|---|---|---|---|---|---|---|
-| `createPdf(source, options?)` | yes | yes | yes | yes | yes | yes | verified: `create_pdf_blank_page_is_valid_pdf`, `create_pdf_large_document_resolves` |
-| `savePdf(source, options?, path)` | yes | yes | yes | yes | yes | `WriteFailed` when the host has no backing filesystem | verified: `save_pdf_to_unwritable_path_is_write_failed`, `save_pdf_streams_the_document_to_the_file` |
+| `createPdf(source, options?)` | yes | yes | yes | yes | yes | `NotAvailable` | native verified: `create_pdf_blank_page_is_valid_pdf`, `create_pdf_large_document_resolves`; web: `create_pdf_is_not_available` |
+| `savePdf(source, options?, path)` | yes | yes | yes | yes | yes | `NotAvailable` | native verified: `save_pdf_to_unwritable_path_is_write_failed`, `save_pdf_streams_the_document_to_the_file`; web: `save_pdf_is_not_available` |
 | `savePdfWithDialog(source, options?, suggestedName)` | yes | yes | yes | `NotSupported` | `NotSupported` | `NotAvailable` | verified: `save_dialog_cancel_is_cancelled` |
 | `convertHtml(html, options?)` | `NotSupported` | `NotSupported` | `NotSupported` | `NotSupported` | `NotSupported` | `NotAvailable` | verified: `convert_html_is_not_supported_in_v1` |
 | `printPdf(pdf, options?)` | `NotSupported` in v1 | yes — winspool `WritePrinter` RAW passthrough | yes — libcups FFI, `#[link(name = "cups")]` | yes — `UIPrintInteractionController` via objc2-uikit | `NotSupported` — `PrintManager` needs a Java `PrintDocumentAdapter` an NSH app cannot ship | `NotAvailable` | compile-checked only (iOS, Windows, Linux bridges; no printer or device on a runner); refusals verified by `macos_print_is_not_supported_in_v1`, `android_print_is_not_supported`, `web_print_is_not_available` |
 | `listPrinters()` | `NotSupported` | yes | yes | `NotSupported` — `UIPrintInteractionController` offers no printer query without its picker | `NotSupported` | `NotAvailable` | compile-checked only (iOS, Windows, Linux bridges; no printer or device on a runner); `web_print_is_not_available` verified |
 | `cancel()` | yes | yes | yes | yes | yes | yes | verified: `cancel_cancels_active_op_exactly_once` |
-| `supports(capability)` | yes | yes | yes | yes | yes | yes | verified: `supports` asserted in `web_print_is_not_available`, `android_print_is_not_supported` |
+| `supports(capability)` | yes | yes | yes | yes | yes | no capabilities (web creation/saving unavailable) | verified: `supports` asserted in `web_print_is_not_available`, `android_print_is_not_supported`, `supports_reports_no_capabilities_on_web` |

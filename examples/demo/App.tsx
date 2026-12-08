@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, platform, signal, Text, View } from "nsh";
 import { PdfExport, PdfExportError, type PdfSource } from "nsh-pdf-export";
 
 const pdf = new PdfExport();
@@ -11,7 +11,9 @@ const source: PdfSource = {
   ],
 };
 
-const status = signal("Nothing exported yet");
+const status = signal(
+  platform.os === "web" ? "PDF creation is unavailable on web" : "Nothing exported yet",
+);
 
 function codeOf(error: unknown): string {
   return error instanceof PdfExportError ? error.code : "unknown error";
