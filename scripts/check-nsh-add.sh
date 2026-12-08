@@ -15,7 +15,8 @@ cd "$app"
 echo '{ "name": "consumer", "id": "dev.supernsh.consumer", "entry": "App.tsx" }' > nsh.json
 cat > App.tsx <<'TSX'
 import { mount, Text } from "nsh";
-import { memoryBackend, PdfExport } from "nsh-pdf-export";
+import { PdfExport } from "nsh-pdf-export";
+import { memoryBackend } from "nsh-pdf-export/memory";
 import { rustBackend } from "nsh-pdf-export/rust";
 
 const pdf = new PdfExport(memoryBackend());
