@@ -337,7 +337,7 @@ pub(crate) async fn build_pdf(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (source, options, font);
-        return Err(PdfExportError::new(ErrorKind::NotAvailable));
+        Err(PdfExportError::new(ErrorKind::NotAvailable))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -355,7 +355,7 @@ pub(crate) fn write_pdf_to_writer(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (source, options, font, writer);
-        return Err(PdfExportError::new(ErrorKind::NotAvailable));
+        Err(PdfExportError::new(ErrorKind::NotAvailable))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
