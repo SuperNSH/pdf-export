@@ -19,7 +19,7 @@ In the app's directory:
 nsh add nsh-pdf-export
 ```
 
-Needs NSH 0.8.1 or later.
+Needs NSH 0.9.0 or later.
 
 The TSX imports are `nsh-pdf-export`, `nsh-pdf-export/rust` and `nsh-pdf-export/memory`.
 
@@ -156,7 +156,7 @@ CI runs on every push to `master` and on pull requests, on GitHub's runners:
 - **Package**: `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`, which installs the packaged `.crate` into a fresh TSX app with `nsh add --path` and checks all three exports.
 - **Cross-check** for iOS, the iOS simulator, Android and wasm: Clippy for each target, which compiles each platform's bridge.
 - **TypeScript**: `nsh check`, `nsh build` with no warnings, and `nsh test` in `examples/tsx-app`, plus `nsh check` in `examples/demo`.
-- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.8.1 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds.
+- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.9.0 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds.
 - **Pages**, on `master` only: the demo's web build is deployed to GitHub Pages at https://supernsh.github.io/pdf-export/.
 
 No runner has a printer, an iOS device or an Android device attached: **native printing is compile-checked only**, no print job has been sent from this code, and no save or print dialog has been shown on a runner. `docs/parity.md` names, per capability, the test that covers it; a row there with no passing run is unverified.
