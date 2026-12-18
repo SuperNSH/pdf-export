@@ -1,5 +1,5 @@
 {
-  "nsh": ">=0.10.0",
+  "nsh": ">=0.10.1",
   "exports": {
     "nsh-pdf-export": "tsx/index.ts",
     "nsh-pdf-export/rust": "tsx/rust.ts",
