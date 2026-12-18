@@ -48,7 +48,7 @@ Add the crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-nsh-pdf-export = "0.2"
+nsh-pdf-export = "0.3"
 ```
 
 ```rust
