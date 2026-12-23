@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0] - 2026-12-24
+
+- Require NSH 0.11.0.
+- Migrate save dialog call to `file_dialog().save_file()`.
+
 ## [0.3.0] - 2026-12-18
 
 - Require NSH 0.10.0.
