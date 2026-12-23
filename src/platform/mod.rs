@@ -9,8 +9,8 @@ use std::{
     sync::LazyLock,
 };
 
-use nsh_core::file_dialog::{FileFilter, SaveDialog};
-use nsh_core::prelude::*;
+use nsh_core::file_dialog::FileFilter;
+use nsh_core::prelude::file_dialog;
 
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
@@ -157,10 +157,10 @@ impl Backend for UnsupportedBackend {
 pub(crate) async fn save_dialog_path(
     suggested_name: &str,
 ) -> Result<Option<PathBuf>, PdfExportError> {
-    let dialog = SaveDialog::new()
+    file_dialog()
         .file_name(suggested_name)
-        .filter(FileFilter::new("PDF", ["pdf"]));
-    pick_save_path(dialog)
+        .filter(FileFilter::new("PDF", ["pdf"]))
+        .save_file()
         .await
         .map_err(|_| PdfExportError::new(ErrorKind::NotAvailable))
 }
