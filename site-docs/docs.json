@@ -1,0 +1,107 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "pdf-export",
+  "name": "nsh-pdf-export",
+  "shortName": "PDF Export",
+  "tagline": "Create and save text PDFs, and print where the platform allows, from Native Shell Rust and TSX apps.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-pdf-export",
+    "rust": "cargo add nsh-pdf-export"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux"
+  ],
+  "features": [
+    {
+      "title": "Text pages to PDF",
+      "body": "Build a PDF from a title and pages of lines, with named or custom page sizes and your own font."
+    },
+    {
+      "title": "Save by path or dialog",
+      "body": "savePdf writes to a path you name, and savePdfWithDialog asks the user on macOS, Windows and Linux."
+    },
+    {
+      "title": "Printing on three platforms",
+      "body": "printPdf works on iOS, Windows and Linux, and fails with a stable code elsewhere."
+    },
+    {
+      "title": "Test doubles included",
+      "body": "TSX ships memoryBackend at nsh-pdf-export/memory, and the crate exports FakeBackend."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/export/receipt.ts",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/export/receipt.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/creating-and-saving",
+          "file": "guides/creating-and-saving.md",
+          "title": "Creating & Saving",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/printing",
+          "file": "guides/printing.md",
+          "title": "Printing",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Basic Export Screen",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
