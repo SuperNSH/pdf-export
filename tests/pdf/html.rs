@@ -1,45 +1,20 @@
-use nsh_pdf_export::{HtmlOptions, PdfExport};
-#[cfg(target_os = "windows")]
-use {
-    base64::{Engine as _, engine::general_purpose::STANDARD},
-    lopdf::{Document, Object},
-    nsh_pdf_export::PdfExportError,
-    std::{io::Write as _, path::Path},
-};
+use std::{io::Write as _, path::Path};
 
-use crate::support::{Scratch, render, run};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use lopdf::{Document, Object};
+use nsh_pdf_export::{HtmlOptions, PdfExport, PdfExportError};
+
+use crate::support::{Scratch, run};
 
 #[test]
-#[ignore = "needs a web view: WebKitGTK and a display on Linux, WebView2 on Windows"]
+#[ignore = "needs a web view: WebView2"]
 fn html_becomes_a_paginated_pdf() {
-    let mut body: String = (1..=120).map(|row| format!("<p>row {row}</p>")).collect();
-    body.push_str("<script>document.body.innerHTML = 'scripted'</script>");
-    let options = HtmlOptions {
-        padding_mm: Some(10.0),
-        background_color: Some(String::from("#eeeeee")),
-        base_url: None,
-    };
-    let bytes = run(PdfExport::with_default_backend().convert_html(&body, &options))
-        .expect("this system can draw HTML");
-    let scratch = Scratch::new("html");
-    let (_, rendered) = render(&bytes, &scratch, "html");
-    assert!(rendered.pages.len() > 1, "{:?}", rendered.pages);
-    let (width, height) = rendered.pages[0];
-    assert!(
-        (width - 595.0).abs() < 3.0 && (height - 842.0).abs() < 3.0,
-        "A4, not {width} by {height}"
-    );
-    let text = rendered.letters();
-    assert!(text.contains("row1") && text.contains("row120"), "{text}");
-    assert!(!text.contains("scripted"), "the page's script ran");
+    crate::paginated::html_becomes_a_paginated_pdf();
 }
 
-#[cfg(target_os = "windows")]
 const INLINE_SIDE: u32 = 61;
-#[cfg(target_os = "windows")]
 const LOCAL_SIDE: u32 = 67;
 
-#[cfg(target_os = "windows")]
 fn bitmap(side: u32) -> Vec<u8> {
     let row = (side * 3).next_multiple_of(4);
     let size = 54 + row * side;
@@ -54,7 +29,6 @@ fn bitmap(side: u32) -> Vec<u8> {
     bytes
 }
 
-#[cfg(target_os = "windows")]
 fn image_widths(pdf: &[u8]) -> Vec<i64> {
     Document::load_mem(pdf)
         .expect("the document parses back")
@@ -72,7 +46,6 @@ fn image_widths(pdf: &[u8]) -> Vec<i64> {
         .collect()
 }
 
-#[cfg(target_os = "windows")]
 fn address(path: &Path) -> String {
     path.to_str()
         .unwrap()
@@ -80,7 +53,6 @@ fn address(path: &Path) -> String {
         .replace(' ', "%20")
 }
 
-#[cfg(target_os = "windows")]
 fn window_station_is_interactive() -> bool {
     use windows::Win32::{
         Foundation::HANDLE,
@@ -106,7 +78,6 @@ fn window_station_is_interactive() -> bool {
     flags.dwFlags & WSF_VISIBLE as u32 != 0
 }
 
-#[cfg(target_os = "windows")]
 fn has_no_desktop_for_webview2(error: &PdfExportError) -> bool {
     const INVALID_WINDOW_HANDLE: i64 = 0x8007_0578_u32 as i32 as i64;
     // why: WebView2 is unsupported without an interactive desktop, as over SSH; GitHub's runner must still draw.
@@ -115,7 +86,6 @@ fn has_no_desktop_for_webview2(error: &PdfExportError) -> bool {
         && !window_station_is_interactive()
 }
 
-#[cfg(target_os = "windows")]
 #[test]
 fn html_text_gets_inline_images_and_no_local_or_share_files() {
     let scratch = Scratch::new("html-files");

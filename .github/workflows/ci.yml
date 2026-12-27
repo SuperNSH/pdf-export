@@ -114,7 +114,7 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
         run: |
           sudo apt-get install -y xvfb
-          xvfb-run -a cargo test -p nsh-pdf-export --test pdf -- --ignored html::
+          xvfb-run -a cargo test -p nsh-pdf-export --test html_linux -- --ignored
       - name: Convert HTML on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
