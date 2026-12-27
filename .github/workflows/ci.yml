@@ -85,7 +85,8 @@ jobs:
         run: choco install poppler -y --no-progress
       - name: Read the rendered PDFs back
         if: ${{ !cancelled() }}
-        run: cargo test -p nsh-pdf-export --test pdf -- --ignored rendering::
+        run: |
+          cargo test -p nsh-pdf-export --test pdf -- --ignored rendering::
       - name: Print to a CUPS queue
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
