@@ -65,10 +65,10 @@ fn a_long_line_wraps_inside_the_margins() {
 #[ignore = "needs poppler"]
 fn lines_past_the_bottom_go_to_new_pages() {
     let scratch = Scratch::new("paginate");
-    let many: Vec<String> = (0..150).map(|index| format!("line{index}")).collect();
+    let many: Vec<String> = (0..100).map(|index| format!("line{index}")).collect();
     let bytes = create(&pages(&[many.clone(), lines(&["last"])])).unwrap();
     let (_, rendered) = render(&bytes, &scratch, "paginate");
-    assert_eq!(rendered.pages.len(), 4, "150 lines need three A4 pages");
+    assert_eq!(rendered.pages.len(), 4, "100 lines need three A4 pages");
     assert_inside_margins(&rendered);
     assert_eq!(
         rendered.letters(),

@@ -20,9 +20,16 @@ path = "src/lib.rs"
 
 [dependencies]
 base64 = "0.22.1"
+harfrust = "0.16.2"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 nsh-core = "0.11.1"
+read-fonts = "0.47.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "time", "macros"] }
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.14.0"
 
 [target.'cfg(any(target_vendor = "apple", target_os = "android", target_os = "windows", target_os = "linux"))'.dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
@@ -43,8 +50,15 @@ libc = "0.2.191"
 windows = { version = "0.62.2", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Foundation"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-printpdf = { version = "0.12.8", default-features = false }
+fontique = { version = "0.14.0", default-features = false, features = ["system"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [dev-dependencies]
+lopdf = { version = "0.48.0", default-features = false }
 serde_json = "1.0.145"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }
+
+[profile.dev.package."*"]
+opt-level = 2

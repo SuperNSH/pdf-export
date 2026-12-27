@@ -7,12 +7,10 @@ use std::{
 
 use tokio::sync::oneshot;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::options::size_mm;
-
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
     error::{ErrorKind, PdfExportError},
+    layout,
     options::{ExportOptions, HtmlOptions, PageSize, PdfSource, PrintOptions},
     platform,
 };
@@ -276,74 +274,23 @@ fn check_source(source: &PdfSource, options: &ExportOptions) -> Result<(), PdfEx
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const FONT_SIZE_PT: f32 = 12.0;
-#[cfg(not(target_arch = "wasm32"))]
-const LEADING_PT: f32 = 16.8;
-#[cfg(not(target_arch = "wasm32"))]
-const MARGIN_MM: f32 = 15.0;
-
-#[cfg(not(target_arch = "wasm32"))]
-fn layout_document(
-    source: &PdfSource,
-    options: &ExportOptions,
-    font: Option<&[u8]>,
-) -> Result<printpdf::PdfDocument, PdfExportError> {
-    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
-    let parsed = printpdf::ParsedFont::from_bytes(font, 0, &mut Vec::new())
-        .ok_or_else(|| PdfExportError::new(ErrorKind::FontInvalid))?;
-    let title = options.title.as_deref().unwrap_or(&source.title);
-    let mut document = printpdf::PdfDocument::new(title);
-    let font_id = document.add_font(&parsed);
-    let page_size = options.page_size.unwrap_or(PageSize::A4);
-    let size = size_mm(&page_size);
-    let width = printpdf::Mm(size.width_mm as f32);
-    let height = printpdf::Mm(size.height_mm as f32);
-    let left = printpdf::Pt::from(printpdf::Mm(MARGIN_MM));
-    let first_baseline =
-        printpdf::Pt::from(height).0 - printpdf::Pt::from(printpdf::Mm(MARGIN_MM)).0 - LEADING_PT;
-    for page in &source.pages {
-        let mut ops = vec![
-            printpdf::Op::StartTextSection,
-            printpdf::Op::SetFont {
-                font: printpdf::PdfFontHandle::External(font_id.clone()),
-                size: printpdf::Pt(FONT_SIZE_PT),
-            },
-        ];
-        for (index, line) in page.lines.iter().enumerate() {
-            ops.push(printpdf::Op::SetTextCursor {
-                pos: printpdf::Point {
-                    x: left,
-                    y: printpdf::Pt(first_baseline - LEADING_PT * index as f32),
-                },
-            });
-            ops.push(printpdf::Op::ShowText {
-                items: vec![printpdf::TextItem::Text(line.clone())],
-            });
-        }
-        ops.push(printpdf::Op::EndTextSection);
-        document
-            .pages
-            .push(printpdf::PdfPage::new(width, height, ops));
-    }
-    Ok(document)
-}
-
 pub(crate) async fn build_pdf(
     source: &PdfSource,
     options: &ExportOptions,
     font: Option<&[u8]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (source, options, font);
-        Err(PdfExportError::new(ErrorKind::NotAvailable))
-    }
+    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let document = layout_document(source, options, font)?;
-        Ok(document.save(&printpdf::PdfSaveOptions::default(), &mut Vec::new()))
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let source = source.clone();
+        let options = options.clone();
+        let font = font.to_vec();
+        return handle
+            .spawn_blocking(move || layout::render(&source, &options, &font))
+            .await
+            .unwrap_or_else(|_| Err(PdfExportError::new(ErrorKind::Backend)));
     }
+    layout::render(source, options, font)
 }
 
 pub(crate) fn write_pdf_to_writer(
@@ -352,59 +299,12 @@ pub(crate) fn write_pdf_to_writer(
     font: Option<&[u8]>,
     writer: &mut dyn std::io::Write,
 ) -> Result<(), PdfExportError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (source, options, font, writer);
-        Err(PdfExportError::new(ErrorKind::NotAvailable))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::io::Write as _;
-        let document = layout_document(source, options, font)?;
-        let mut writer = RecordingWrite {
-            inner: writer,
-            error: None,
-        };
-        document.save_writer(
-            &mut writer,
-            &printpdf::PdfSaveOptions::default(),
-            &mut Vec::new(),
-        );
-        let _ = writer.flush();
-        match writer.error {
-            Some(_) => Err(PdfExportError::new(ErrorKind::WriteFailed)),
-            None => Ok(()),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct RecordingWrite<'a> {
-    inner: &'a mut dyn std::io::Write,
-    error: Option<std::io::Error>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl std::io::Write for RecordingWrite<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self.inner.write(buf) {
-            written @ Ok(_) => written,
-            Err(error) => {
-                self.error = Some(error);
-                Err(std::io::Error::other("recorded"))
-            }
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self.inner.flush() {
-            flushed @ Ok(_) => flushed,
-            Err(error) => {
-                self.error = Some(error);
-                Err(std::io::Error::other("recorded"))
-            }
-        }
-    }
+    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
+    let bytes = layout::render(source, options, font)?;
+    writer
+        .write_all(&bytes)
+        .and_then(|()| writer.flush())
+        .map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -424,13 +324,8 @@ mod tests {
         )
     }
 
-    fn parse(bytes: &[u8]) -> printpdf::PdfDocument {
-        printpdf::PdfDocument::parse(
-            bytes,
-            &printpdf::PdfParseOptions::default(),
-            &mut Vec::new(),
-        )
-        .expect("the document parses back")
+    fn parse(bytes: &[u8]) -> lopdf::Document {
+        lopdf::Document::load_mem(bytes).expect("the document parses back")
     }
 
     #[tokio::test]
@@ -440,8 +335,8 @@ mod tests {
             .expect("the engine builds");
         assert!(bytes.starts_with(b"%PDF-"), "the bytes must be a PDF");
         let parsed = parse(&bytes);
-        assert_eq!(parsed.page_count(), 1);
-        let text = parsed.extract_text().concat().concat();
+        assert_eq!(parsed.get_pages().len(), 1);
+        let text = parsed.extract_text(&[1]).expect("the page has text");
         assert!(
             text.contains("Hello PDF"),
             "the page must carry the text, got {text:?}"
@@ -465,7 +360,7 @@ mod tests {
         let bytes = build_pdf(&source, &ExportOptions::default(), Some(TEST_FONT))
             .await
             .expect("two pages build");
-        assert_eq!(parse(&bytes).page_count(), 2);
+        assert_eq!(parse(&bytes).get_pages().len(), 2);
     }
 
     #[tokio::test]
