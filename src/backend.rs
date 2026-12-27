@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    error::PdfExportError,
+    error::{ErrorKind, PdfExportError},
     options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions},
 };
 
@@ -91,6 +91,25 @@ pub trait Backend: Send + Sync {
     fn list_printers(&self) -> BackendFuture<'_, Result<Vec<Printer>, PdfExportError>>;
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>>;
+
+    fn waits_for_user(&self, capability: Capability) -> bool {
+        capability == Capability::SaveDialog
+    }
+
+    fn exports_with_dialog(&self) -> bool {
+        false
+    }
+
+    fn export_with_dialog<'a>(
+        &'a self,
+        _source: &'a PdfSource,
+        _options: &'a ExportOptions,
+        _suggested_name: &'a str,
+    ) -> BackendFuture<'a, Result<PathBuf, PdfExportError>> {
+        Box::pin(std::future::ready(Err(PdfExportError::new(
+            ErrorKind::NotSupported,
+        ))))
+    }
 }
 
 #[cfg(test)]

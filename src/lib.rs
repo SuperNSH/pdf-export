@@ -6,6 +6,7 @@ mod layout;
 mod native;
 mod options;
 pub mod platform;
+mod task;
 
 use nsh_core::prelude::*;
 

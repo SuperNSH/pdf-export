@@ -12,12 +12,13 @@ use crate::{
     error::{ErrorKind, PdfExportError},
     layout,
     options::{ExportOptions, HtmlOptions, PageSize, PdfSource, PrintOptions},
-    platform,
+    platform, task,
 };
 
 const DEFAULT_BOUND: Duration = Duration::from_secs(30);
 
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const DIALOG_BOUND: Duration = Duration::from_secs(60 * 60);
+
 const CANCEL_ATTEMPT_BOUND: Duration = Duration::from_millis(1000);
 
 #[derive(Clone)]
@@ -103,6 +104,14 @@ impl PdfExport {
         self.shared.backend().supports(capability)
     }
 
+    fn bound(&self) -> Duration {
+        *self
+            .shared
+            .bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub async fn create_pdf(
         &self,
         source: &PdfSource,
@@ -110,7 +119,8 @@ impl PdfExport {
     ) -> Result<Vec<u8>, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
-        self.operate(backend.create_pdf(source, options)).await
+        self.operate(self.bound(), backend.create_pdf(source, options))
+            .await
     }
 
     pub async fn save_pdf(
@@ -121,7 +131,8 @@ impl PdfExport {
     ) -> Result<PathBuf, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
-        self.operate(backend.save_pdf(source, options, path)).await
+        self.operate(self.bound(), backend.save_pdf(source, options, path))
+            .await
     }
 
     pub async fn save_pdf_with_dialog(
@@ -132,13 +143,18 @@ impl PdfExport {
     ) -> Result<PathBuf, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
+        if backend.exports_with_dialog() {
+            let operation = backend.export_with_dialog(source, options, suggested_name);
+            return self.operate(DIALOG_BOUND, operation).await;
+        }
+        let write_bound = self.bound();
         let operation: BackendFuture<'_, Result<PathBuf, PdfExportError>> = Box::pin(async move {
             let Some(path) = backend.pick_save_path(suggested_name).await? else {
                 return Err(PdfExportError::new(ErrorKind::Cancelled));
             };
-            backend.save_pdf(source, options, &path).await
+            task::bounded(write_bound, backend.save_pdf(source, options, &path)).await?
         });
-        self.operate(operation).await
+        self.operate(DIALOG_BOUND, operation).await
     }
 
     pub async fn convert_html(
@@ -150,7 +166,8 @@ impl PdfExport {
             return Err(PdfExportError::new(ErrorKind::InvalidArgument));
         }
         let backend = self.shared.backend();
-        self.operate(backend.convert_html(html, options)).await
+        self.operate(self.bound(), backend.convert_html(html, options))
+            .await
     }
 
     pub async fn print_pdf(
@@ -163,12 +180,17 @@ impl PdfExport {
             return Err(PdfExportError::new(ErrorKind::InvalidArgument));
         }
         let backend = self.shared.backend();
-        self.operate(backend.print_pdf(pdf, options)).await
+        let bound = if backend.waits_for_user(Capability::Print) {
+            DIALOG_BOUND
+        } else {
+            self.bound()
+        };
+        self.operate(bound, backend.print_pdf(pdf, options)).await
     }
 
     pub async fn list_printers(&self) -> Result<Vec<Printer>, PdfExportError> {
         let backend = self.shared.backend();
-        self.operate(backend.list_printers()).await
+        self.operate(self.bound(), backend.list_printers()).await
     }
 
     pub async fn cancel(&self) -> Result<(), PdfExportError> {
@@ -182,15 +204,13 @@ impl PdfExport {
         if let Some((_, sender)) = waiting {
             let _ = sender.send(PdfExportError::new(ErrorKind::Cancelled));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
-        #[cfg(target_arch = "wasm32")]
-        let _ = self.shared.backend().cancel().await;
+        let _ = task::bounded(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
         Ok(())
     }
 
     async fn operate<T>(
         &self,
+        bound: Duration,
         operation: impl Future<Output = Result<T, PdfExportError>>,
     ) -> Result<T, PdfExportError> {
         let (sender, mut receiver) = oneshot::channel();
@@ -205,24 +225,11 @@ impl PdfExport {
             generation
         };
         let mut operation = Box::pin(operation);
-        #[cfg(not(target_arch = "wasm32"))]
-        let bound = *self
-            .shared
-            .bound
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        #[cfg(not(target_arch = "wasm32"))]
         let settled = tokio::select! {
             biased;
             answer = &mut operation => Outcome::Answer(answer),
             Ok(error) = &mut receiver => Outcome::Cancelled(error),
-            _ = tokio::time::sleep(bound) => Outcome::Expired,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let settled = tokio::select! {
-            biased;
-            answer = &mut operation => Outcome::Answer(answer),
-            Ok(error) = &mut receiver => Outcome::Cancelled(error),
+            () = task::sleep(bound) => Outcome::Expired,
         };
         match settled {
             Outcome::Answer(answer) => {
@@ -233,11 +240,9 @@ impl PdfExport {
                 self.shared.release(generation);
                 Err(error)
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Outcome::Expired => {
                 self.shared.release(generation);
-                let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel())
-                    .await;
+                let _ = task::bounded(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
                 Err(PdfExportError::new(ErrorKind::Timeout))
             }
         }
@@ -253,7 +258,6 @@ impl Default for PdfExport {
 enum Outcome<T> {
     Answer(Result<T, PdfExportError>),
     Cancelled(PdfExportError),
-    #[cfg(not(target_arch = "wasm32"))]
     Expired,
 }
 
@@ -280,17 +284,10 @@ pub(crate) async fn build_pdf(
     font: Option<&[u8]>,
 ) -> Result<Vec<u8>, PdfExportError> {
     let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        let source = source.clone();
-        let options = options.clone();
-        let font = font.to_vec();
-        return handle
-            .spawn_blocking(move || layout::render(&source, &options, &font))
-            .await
-            .unwrap_or_else(|_| Err(PdfExportError::new(ErrorKind::Backend)));
-    }
-    layout::render(source, options, font)
+    let source = source.clone();
+    let options = options.clone();
+    let font = font.to_vec();
+    task::blocking(move || layout::render(&source, &options, &font)).await?
 }
 
 pub(crate) fn write_pdf_to_writer(
