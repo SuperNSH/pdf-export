@@ -1,6 +1,7 @@
 use std::{
     panic::AssertUnwindSafe,
     path::PathBuf,
+    pin::Pin,
     sync::atomic::{AtomicI64, Ordering},
     time::Duration,
 };
@@ -208,7 +209,9 @@ pub(super) async fn save_dialog(
             "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
             &[JValue::Object(&key), JValue::Object(&title)],
         )?;
-        Ok(nsh::activity::start_for_result(env, &intent))
+        let answer: Pin<Box<dyn Future<Output = _> + Send>> =
+            Box::pin(nsh::activity::start_for_result(env, &intent));
+        Ok(answer)
     })?;
     let answer = task::bounded(DIALOG_BOUND, started)
         .await?
