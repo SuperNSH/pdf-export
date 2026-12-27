@@ -1,5 +1,7 @@
 pub mod android;
 pub mod apple;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod cups;
 pub mod linux;
 pub mod web;
 pub mod windows;
@@ -20,6 +22,7 @@ use crate::{
     error::{ErrorKind, PdfExportError},
     export::build_pdf,
     options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions},
+    task,
 };
 
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
@@ -178,19 +181,7 @@ pub(crate) async fn stream_pdf_to_path(
     let options = options.clone();
     let font = font.map(<[u8]>::to_vec);
     let path = path.to_path_buf();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            return match handle
-                .spawn_blocking(move || stream_to_file(&source, &options, font.as_deref(), &path))
-                .await
-            {
-                Ok(written) => written,
-                Err(_) => Err(PdfExportError::new(ErrorKind::Backend)),
-            };
-        }
-    }
-    stream_to_file(&source, &options, font.as_deref(), &path)
+    task::blocking(move || stream_to_file(&source, &options, font.as_deref(), &path)).await?
 }
 
 fn stream_to_file(
