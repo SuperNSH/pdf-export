@@ -74,6 +74,38 @@ jobs:
       - run: cargo clippy -p nsh-pdf-export --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test -p nsh-pdf-export --all-features --no-fail-fast
+      - name: Install PDF tools and fonts on Linux
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: sudo apt-get install -y poppler-utils cups netcat-openbsd fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+      - name: Install PDF tools on macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: brew install poppler
+      - name: Install PDF tools on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: choco install poppler -y --no-progress
+      - name: Read the rendered PDFs back
+        if: ${{ !cancelled() }}
+        run: cargo test -p nsh-pdf-export --test pdf -- --ignored rendering::
+      - name: Print to a CUPS queue
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo systemctl restart cups
+          nohup nc -lk 127.0.0.1 9100 > /tmp/nsh-print.out 2>/dev/null &
+          sudo lpadmin -p nshtest -E -v socket://127.0.0.1:9100 -m raw
+          NSH_PRINT_OUT=/tmp/nsh-print.out cargo test -p nsh-pdf-export --test pdf -- --ignored linux_print::a_job_reaches_the_queue
+          CUPS_SERVER=127.0.0.1:1 cargo test -p nsh-pdf-export --test pdf -- --ignored linux_print::an_unreachable
+      - name: Print to a file printer on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          Start-Service Spooler
+          if (-not (Get-PrinterDriver -Name "Microsoft Print To PDF" -ErrorAction SilentlyContinue)) {
+            Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -All -NoRestart
+          }
+          $env:NSH_PRINT_OUT = "$env:RUNNER_TEMP\nsh-printed.pdf"
+          Add-PrinterPort -Name $env:NSH_PRINT_OUT
+          Add-Printer -Name nshtest -DriverName "Microsoft Print To PDF" -PortName $env:NSH_PRINT_OUT
+          cargo test -p nsh-pdf-export --test pdf -- --ignored windows_print::
       - name: The Rust example, checked and tested
         working-directory: examples/rust-app
         run: |
