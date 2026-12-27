@@ -33,28 +33,34 @@ const KNOWN = new Set<string>(Object.keys(MESSAGES));
 
 export class PdfExportError extends Error {
   readonly code: PdfExportErrorCode;
+  readonly status?: number;
 
-  constructor(code: PdfExportErrorCode) {
+  constructor(code: PdfExportErrorCode, status?: number) {
     super(MESSAGES[code]);
     this.name = "PdfExportError";
     this.code = code;
+    this.status = status;
   }
 }
 
-export function pdfExportError(code: PdfExportErrorCode): PdfExportError {
-  return new PdfExportError(code);
+export function pdfExportError(code: PdfExportErrorCode, status?: number): PdfExportError {
+  return new PdfExportError(code, status);
 }
 
 export function asPdfExportError(error: unknown): PdfExportError {
   if (error instanceof PdfExportError) return error;
-  const raw = (error ?? {}) as { code?: unknown; message?: unknown };
+  const raw = (error ?? {}) as { code?: unknown; message?: unknown; status?: unknown };
   const code = typeof raw.code === "string" ? raw.code : "";
   const message = typeof raw.message === "string" ? raw.message : "";
+  const status = typeof raw.status === "number" ? raw.status : undefined;
   if (code === "ERR_NSH_HOST_ERROR") {
     const named = /^(ERR_PDF_EXPORT_[A-Z_]+): /.exec(message)?.[1];
     return named !== undefined && KNOWN.has(named)
-      ? pdfExportError(named as PdfExportErrorCode)
-      : pdfExportError("ERR_PDF_EXPORT_BACKEND");
+      ? pdfExportError(named as PdfExportErrorCode, status)
+      : pdfExportError("ERR_PDF_EXPORT_BACKEND", status);
   }
-  return KNOWN.has(code) ? pdfExportError(code as PdfExportErrorCode) : pdfExportError("ERR_PDF_EXPORT_BACKEND");
+  return pdfExportError(
+    KNOWN.has(code) ? (code as PdfExportErrorCode) : "ERR_PDF_EXPORT_BACKEND",
+    status,
+  );
 }
