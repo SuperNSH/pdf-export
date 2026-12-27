@@ -25,14 +25,11 @@ krilla = { version = "0.8.2", default-features = false, features = ["raster-imag
 nsh-core = "0.11.1"
 read-fonts = "0.47.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", default-features = false, features = ["sync", "time", "macros"] }
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "macros"] }
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5.9"
 unicode-segmentation = "1.14.0"
-
-[target.'cfg(any(target_vendor = "apple", target_os = "android", target_os = "windows", target_os = "linux"))'.dependencies]
-tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.5"
