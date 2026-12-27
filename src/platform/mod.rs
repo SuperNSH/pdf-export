@@ -250,6 +250,40 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
+    match written {
+        // why: the macOS App Sandbox grants the file picked in a save panel and nothing beside it.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            overwrite(&target, bytes, write_file)
+        }
+        other => other,
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn overwrite(
+    target: &Path,
+    bytes: &[u8],
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let old = std::fs::read(target);
+    let written = write(target, bytes);
+    if written.is_err() {
+        match old {
+            Ok(old) => {
+                let _ = write(target, &old);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(target);
+            }
+            Err(_) => {}
+        }
+    }
     written
 }
 
@@ -346,6 +380,53 @@ mod tests {
         .expect_err("the write reports itself");
         assert_eq!(error.kind(), ErrorKind::WriteFailed);
         assert_eq!(error.code(), "ERR_PDF_EXPORT_WRITE_FAILED");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn empty_folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nsh-pdf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_folder_takes_no_new_files_is_written_directly() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = empty_folder("closed-folder");
+        let target = root.join("report.pdf");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let written = write_atomically(&target, b"new");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(written, Ok(()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_direct_write_that_fails_leaves_what_was_there() {
+        let root = empty_folder("direct-write");
+        let failing_once = || {
+            let calls = std::cell::Cell::new(0);
+            move |path: &Path, bytes: &[u8]| -> std::io::Result<()> {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    std::fs::write(path, &bytes[..2])?;
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                std::fs::write(path, bytes)
+            }
+        };
+        let old = root.join("old.pdf");
+        std::fs::write(&old, b"the old document").unwrap();
+        overwrite(&old, b"new", failing_once()).expect_err("the failure is reported");
+        assert_eq!(std::fs::read(&old).unwrap(), b"the old document");
+
+        let new = root.join("new.pdf");
+        overwrite(&new, b"new", failing_once()).expect_err("the failure is reported");
+        assert!(!new.exists(), "no half of a document stays");
         let _ = std::fs::remove_dir_all(&root);
     }
 
