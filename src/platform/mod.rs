@@ -6,7 +6,10 @@ pub mod windows;
 
 use std::{
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use nsh_core::file_dialog::FileFilter;
@@ -196,21 +199,58 @@ fn stream_to_file(
     font: Option<&[u8]>,
     path: &Path,
 ) -> Result<PathBuf, PdfExportError> {
-    use std::io::Write as _;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        std::fs::create_dir_all(parent).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
-    }
-    let file =
-        std::fs::File::create(path).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
-    let mut writer = std::io::BufWriter::new(file);
-    crate::export::write_pdf_to_writer(source, options, font, &mut writer)?;
-    writer
-        .flush()
-        .map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
+    let mut bytes = Vec::new();
+    crate::export::write_pdf_to_writer(source, options, font, &mut bytes)?;
+    write_atomically(path, &bytes)?;
     Ok(path.to_path_buf())
+}
+
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), PdfExportError> {
+    replace_file(path, bytes).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = std::fs::metadata(&target).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|found| found.is_dir() || found.permissions().readonly())
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let folder = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temporary = folder.join(format!(
+        ".nsh-pdf-export-{}-{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            if let Some(found) = &existing {
+                file.set_permissions(found.permissions())?;
+            }
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 #[cfg(test)]
