@@ -1,9 +1,9 @@
 use crate::error::{ErrorKind, PdfExportError};
 use crate::options::HtmlOptions;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 pub(crate) const PAGE_WIDTH_PT: f64 = 210.0 * 72.0 / 25.4;
-#[cfg(not(target_os = "android"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 pub(crate) const PAGE_HEIGHT_PT: f64 = 297.0 * 72.0 / 25.4;
 const DEFAULT_MARGIN_MM: f64 = 15.0;
 const MAX_MARGIN_MM: f64 = 90.0;
