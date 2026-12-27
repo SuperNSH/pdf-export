@@ -6,6 +6,7 @@ SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 PLATFORM=${NSH_PDF_EXPORT_ANDROID_PLATFORM:-$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+"$ROOT/scripts/test-java.sh"
 mkdir -p "$WORK/classes"
 javac --release 11 -Xlint:all,-deprecation -Werror -cp "$PLATFORM/android.jar" -d "$WORK/classes" $(find "$A/src" -name '*.java')
 rm -f "$A/nsh-pdf-export.jar"

@@ -3,6 +3,7 @@ package dev.supernsh.nsh.pdf;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -100,31 +101,53 @@ public final class PdfBridge {
     }
 
     public static boolean save(Context context, String target, byte[] bytes) {
-        ContentResolver resolver = context.getContentResolver();
-        Uri uri = Uri.parse(target);
-        try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
-            if (out != null) {
-                out.write(bytes);
-                out.flush();
-                return true;
-            }
-        } catch (IOException | RuntimeException error) {
-            delete(resolver, uri);
-            return false;
-        }
-        delete(resolver, uri);
-        return false;
+        return SafeSave.save(new Chosen(context, target), bytes, context.getCacheDir());
     }
 
     public static void discard(Context context, String target) {
-        delete(context.getContentResolver(), Uri.parse(target));
+        SafeSave.discard(new Chosen(context, target));
     }
 
-    private static void delete(ContentResolver resolver, Uri uri) {
-        try {
-            DocumentsContract.deleteDocument(resolver, uri);
-        } catch (IOException | RuntimeException ignored) {
-            return;
+    private static final class Chosen implements SafeSave.Document {
+        private final ContentResolver resolver;
+        private final Uri uri;
+
+        Chosen(Context context, String target) {
+            resolver = context.getContentResolver();
+            uri = Uri.parse(target);
+        }
+
+        @Override
+        public long size() {
+            String[] columns = {DocumentsContract.Document.COLUMN_SIZE};
+            try (Cursor cursor = resolver.query(uri, columns, null, null, null)) {
+                if (cursor == null || !cursor.moveToFirst()) {
+                    return -1;
+                }
+                int column = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+                return column < 0 || cursor.isNull(column) ? -1 : cursor.getLong(column);
+            } catch (RuntimeException error) {
+                return -1;
+            }
+        }
+
+        @Override
+        public InputStream read() throws IOException {
+            return resolver.openInputStream(uri);
+        }
+
+        @Override
+        public OutputStream rewrite() throws IOException {
+            return resolver.openOutputStream(uri, "wt");
+        }
+
+        @Override
+        public void delete() {
+            try {
+                DocumentsContract.deleteDocument(resolver, uri);
+            } catch (IOException | RuntimeException ignored) {
+                return;
+            }
         }
     }
 
