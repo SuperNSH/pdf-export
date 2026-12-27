@@ -5,6 +5,9 @@ use crate::error::{ErrorKind, PdfExportError};
 use crate::export::build_pdf;
 use crate::options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions};
 
+#[cfg(target_os = "linux")]
+mod webkit;
+
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
 pub struct LinuxBackend;
@@ -25,7 +28,7 @@ impl Backend for LinuxBackend {
     fn supports(&self, capability: Capability) -> bool {
         match capability {
             Capability::CreatePdf | Capability::SaveToPath | Capability::SaveDialog => true,
-            Capability::ConvertHtml => false,
+            Capability::ConvertHtml => html_available(),
             Capability::Print | Capability::ListPrinters => cfg!(target_os = "linux"),
         }
     }
@@ -70,7 +73,15 @@ impl Backend for LinuxBackend {
         _html: &str,
         _options: &HtmlOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        Box::pin(async { Err(PdfExportError::new(ErrorKind::NotSupported)) })
+        #[cfg(target_os = "linux")]
+        {
+            let page = super::html::prepare(_html, _options);
+            Box::pin(async move { webkit::convert(page?).await })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Box::pin(async { Err(PdfExportError::new(ErrorKind::NotSupported)) })
+        }
     }
 
     fn print_pdf(
@@ -95,6 +106,16 @@ impl Backend for LinuxBackend {
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
         Box::pin(async { Ok(()) })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn html_available() -> bool {
+    webkit::available()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn html_available() -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -145,7 +166,6 @@ mod tests {
         assert!(backend.supports(Capability::CreatePdf));
         assert!(backend.supports(Capability::SaveToPath));
         assert!(backend.supports(Capability::SaveDialog));
-        assert!(!backend.supports(Capability::ConvertHtml));
         assert_eq!(
             backend.supports(Capability::Print),
             cfg!(target_os = "linux")
@@ -156,8 +176,9 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
-    async fn html_conversion_is_not_supported() {
+    async fn html_conversion_is_not_supported_off_linux() {
         let error = LinuxBackend::new()
             .convert_html("<p>hello</p>", &HtmlOptions::default())
             .await
