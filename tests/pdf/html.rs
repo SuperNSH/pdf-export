@@ -1,4 +1,10 @@
 use nsh_pdf_export::{HtmlOptions, PdfExport};
+#[cfg(target_os = "windows")]
+use {
+    base64::{Engine as _, engine::general_purpose::STANDARD},
+    lopdf::{Document, Object},
+    std::path::Path,
+};
 
 use crate::support::{Scratch, render, run};
 
@@ -25,4 +31,88 @@ fn html_becomes_a_paginated_pdf() {
     let text = rendered.letters();
     assert!(text.contains("row1") && text.contains("row120"), "{text}");
     assert!(!text.contains("scripted"), "the page's script ran");
+}
+
+#[cfg(target_os = "windows")]
+const INLINE_SIDE: u32 = 61;
+#[cfg(target_os = "windows")]
+const LOCAL_SIDE: u32 = 67;
+
+#[cfg(target_os = "windows")]
+fn bitmap(side: u32) -> Vec<u8> {
+    let row = (side * 3).next_multiple_of(4);
+    let size = 54 + row * side;
+    let mut bytes = b"BM".to_vec();
+    for field in [size, 0, 54, 40, side, side] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(24u16.to_le_bytes());
+    bytes.resize(54, 0);
+    bytes.extend((0..row * side).map(|at| (at % 251) as u8));
+    bytes
+}
+
+#[cfg(target_os = "windows")]
+fn image_widths(pdf: &[u8]) -> Vec<i64> {
+    Document::load_mem(pdf)
+        .expect("the document parses back")
+        .objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| {
+            stream
+                .dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == b"Image")
+        })
+        .filter_map(|stream| stream.dict.get(b"Width").and_then(Object::as_i64).ok())
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn address(path: &Path) -> String {
+    path.to_str()
+        .unwrap()
+        .replace('\\', "/")
+        .replace(' ', "%20")
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn html_text_gets_inline_images_and_no_local_or_share_files() {
+    let scratch = Scratch::new("html-files");
+    let local = scratch.join("local.bmp");
+    std::fs::write(&local, bitmap(LOCAL_SIDE)).unwrap();
+    let folder = address(local.parent().unwrap());
+    let path = address(&local);
+    let share = path.replacen(':', "$", 1);
+    let inline = STANDARD.encode(bitmap(INLINE_SIDE));
+    let inline = format!("<img src=\"data:image/bmp;base64,{inline}\">");
+    let pages = [
+        (
+            format!(
+                "{inline}<img src=\"file:///{path}\"><img src=\"file://127.0.0.1/{share}\">\
+                 <div style=\"width:80px;height:80px;background:url('file:///{path}')\"></div>"
+            ),
+            None,
+        ),
+        (
+            format!("{inline}<img src=\"local.bmp\">"),
+            Some(format!("file:///{folder}/")),
+        ),
+    ];
+    for (html, base_url) in pages {
+        let options = HtmlOptions {
+            background_color: Some(String::from("#ffffff")),
+            base_url,
+            ..HtmlOptions::default()
+        };
+        let bytes = run(PdfExport::with_default_backend().convert_html(&html, &options))
+            .expect("this system can draw HTML");
+        let widths = image_widths(&bytes);
+        assert!(widths.contains(&i64::from(INLINE_SIDE)), "{widths:?}");
+        assert!(!widths.contains(&i64::from(LOCAL_SIDE)), "{widths:?}");
+    }
 }

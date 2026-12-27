@@ -10,8 +10,9 @@ use std::{
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
-        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2_7, ICoreWebView2Controller,
-        ICoreWebView2Environment6, ICoreWebView2EnvironmentOptions,
+        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY, CreateCoreWebView2EnvironmentWithOptions,
+        ICoreWebView2_3, ICoreWebView2_7, ICoreWebView2Controller, ICoreWebView2Environment6,
+        ICoreWebView2EnvironmentOptions,
     },
     NavigationCompletedEventHandler, PrintToPdfCompletedHandler,
 };
@@ -29,10 +30,12 @@ use windows::{
 
 use crate::{
     error::{ErrorKind, PdfExportError},
-    platform::html::{PAGE_HEIGHT_PT, PAGE_WIDTH_PT, Page, file_url, with_base},
+    platform::html::{PAGE_HEIGHT_PT, PAGE_WIDTH_PT, Page, with_base},
 };
 
 const POINTS_PER_INCH: f64 = 72.0;
+const HOST: &str = "nsh-pdf-export.invalid";
+const PAGE_FILE: &str = "page.html";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct Apartment;
@@ -139,18 +142,18 @@ pub(super) fn convert(page: Page, bound: Duration) -> Result<Vec<u8>, PdfExportE
     )));
     let failed_write = |_| PdfExportError::new(ErrorKind::WriteFailed);
     std::fs::create_dir_all(&folder.0).map_err(failed_write)?;
-    let source = folder.0.join("page.html");
+    let source = folder.0.join(PAGE_FILE);
     let html = with_base(&page.html, page.base_url.as_deref());
     std::fs::write(&source, format!("\u{feff}{html}")).map_err(failed_write)?;
     let output = folder.0.join("page.pdf");
-    render(&page, window.0, &source, &output, deadline)?;
+    render(&page, window.0, &folder.0, &output, deadline)?;
     std::fs::read(&output).map_err(|_| PdfExportError::new(ErrorKind::Backend))
 }
 
 fn render(
     page: &Page,
     window: HWND,
-    source: &Path,
+    folder: &Path,
     output: &Path,
     deadline: Instant,
 ) -> Result<(), PdfExportError> {
@@ -215,7 +218,17 @@ fn render(
         let mut token = 0;
         view.add_NavigationCompleted(&handler, &mut token)
             .map_err(backend)?;
-        view.Navigate(&HSTRING::from(file_url(source)))
+        // why: a page opened from file:// may read local files and network shares, an https page may not.
+        view.cast::<ICoreWebView2_3>()
+            .and_then(|view| {
+                view.SetVirtualHostNameToFolderMapping(
+                    &HSTRING::from(HOST),
+                    &HSTRING::from(folder.as_os_str()),
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
+                )
+            })
+            .map_err(backend)?;
+        view.Navigate(&HSTRING::from(format!("https://{HOST}/{PAGE_FILE}")))
             .map_err(backend)?;
         view
     };

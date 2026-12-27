@@ -57,24 +57,6 @@ pub(crate) fn with_base(html: &str, base_url: Option<&str>) -> String {
     format!("{}<base href=\"{href}\">{}", &html[..at], &html[at..])
 }
 
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn file_url(path: &std::path::Path) -> String {
-    use std::fmt::Write as _;
-    let mut url = String::from("file:///");
-    for byte in path.to_string_lossy().trim_start_matches('/').bytes() {
-        match byte {
-            b'\\' => url.push('/'),
-            byte if byte.is_ascii_alphanumeric() || b"/:.-_~".contains(&byte) => {
-                url.push(char::from(byte));
-            }
-            byte => {
-                let _ = write!(url, "%{byte:02X}");
-            }
-        }
-    }
-    url
-}
-
 fn is_css_color(color: &str) -> bool {
     !color.trim().is_empty()
         && color
@@ -117,16 +99,6 @@ mod tests {
             " <!DOCTYPE html><base href=\"x/\"><p>a</p>"
         );
         assert_eq!(with_base("é", Some("x/")), "<base href=\"x/\">é");
-    }
-
-    #[test]
-    fn a_path_becomes_a_file_address() {
-        let path = std::path::Path::new("C:\\Temp\\a b#1\\é.html");
-        assert_eq!(file_url(path), "file:///C:/Temp/a%20b%231/%C3%A9.html");
-        assert_eq!(
-            file_url(std::path::Path::new("/tmp/page.html")),
-            "file:///tmp/page.html"
-        );
     }
 
     #[test]
