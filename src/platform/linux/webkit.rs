@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ffi::{CString, c_char, c_void},
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::{
         OnceLock,
@@ -35,6 +36,7 @@ type Answer = Result<(), PdfExportError>;
 
 struct Api {
     view_type: unsafe extern "C" fn() -> glib::ffi::GType,
+    settings_type: unsafe extern "C" fn() -> glib::ffi::GType,
     load_html: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
     print_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     print: unsafe extern "C" fn(*mut c_void),
@@ -48,11 +50,13 @@ impl Api {
         // SAFETY: each signature is the one WebKitGTK 6.0's headers declare.
         unsafe {
             let view_type = *library.get(b"webkit_web_view_get_type\0").ok()?;
+            let settings_type = *library.get(b"webkit_settings_get_type\0").ok()?;
             let load_html = *library.get(b"webkit_web_view_load_html\0").ok()?;
             let print_new = *library.get(b"webkit_print_operation_new\0").ok()?;
             let print = *library.get(b"webkit_print_operation_print\0").ok()?;
             Some(Self {
                 view_type,
+                settings_type,
                 load_html,
                 print_new,
                 print,
@@ -156,7 +160,11 @@ pub(super) async fn convert(page: Page) -> Result<Vec<u8>, PdfExportError> {
     };
     let (sender, receiver) = oneshot::channel();
     let margin = page.margin_pt;
-    glib::idle_add_once(move || start(id, &html, base.as_ref(), margin, target, sender));
+    glib::idle_add_once(move || {
+        guarded(id, move || {
+            start(id, &html, base.as_ref(), margin, target, sender);
+        });
+    });
     task::bounded(CALL_BOUND, receiver)
         .await?
         .unwrap_or_else(|_| Err(PdfExportError::new(ErrorKind::Backend)))?;
@@ -178,27 +186,36 @@ fn start(
         let _ = sender.send(Err(PdfExportError::new(ErrorKind::NotAvailable)));
         return;
     };
-    // SAFETY: the getter takes nothing and returns WebKitWebView's registered type.
-    let kind: glib::Type = unsafe { from_glib((api.view_type)()) };
-    let view = glib::Object::with_type(kind);
-    view.property::<glib::Object>("settings")
-        .set_property("enable-javascript", false);
+    // SAFETY: the getters take nothing and return WebKitSettings' and WebKitWebView's types.
+    let (settings_kind, view_kind): (glib::Type, glib::Type) = unsafe {
+        (
+            from_glib((api.settings_type)()),
+            from_glib((api.view_type)()),
+        )
+    };
+    let settings = glib::Object::with_type(settings_kind);
+    settings.set_property("enable-javascript", false);
+    let view = glib::Object::builder_with_type(view_kind)
+        .property("settings", &settings)
+        .build();
     view.connect_local("load-changed", false, move |values| {
-        let finished = values
-            .get(1)
-            .and_then(glib::EnumValue::from_value)
-            .is_some_and(|(_, event)| event.value() == LOAD_FINISHED);
-        if finished {
-            glib::idle_add_local_once(move || print(id));
-        }
+        guarded(id, || {
+            let finished = values
+                .get(1)
+                .and_then(glib::EnumValue::from_value)
+                .is_some_and(|(_, event)| event.value() == LOAD_FINISHED);
+            if finished {
+                glib::idle_add_local_once(move || guarded(id, || print(id)));
+            }
+        });
         None
     });
     view.connect_local("load-failed", false, move |_| {
-        finish(id, true);
+        guarded(id, || finish(id, true));
         Some(true.to_value())
     });
     view.connect_local("web-process-terminated", false, move |_| {
-        finish(id, true);
+        guarded(id, || finish(id, true));
         None
     });
     let object = view.clone();
@@ -253,15 +270,19 @@ fn print(id: u64) {
     operation.set_property("print-settings", &settings);
     operation.set_property("page-setup", &setup);
     operation.connect_local("failed", false, move |_| {
-        JOBS.with_borrow_mut(|jobs| {
-            if let Some(job) = jobs.get_mut(&id) {
-                job.failed = true;
-            }
+        guarded(id, || {
+            JOBS.with_borrow_mut(|jobs| {
+                if let Some(job) = jobs.get_mut(&id) {
+                    job.failed = true;
+                }
+            });
         });
         None
     });
     operation.connect_local("finished", false, move |_| {
-        glib::idle_add_local_once(move || finish(id, false));
+        guarded(id, || {
+            glib::idle_add_local_once(move || guarded(id, || finish(id, false)));
+        });
         None
     });
     let object = operation.clone();
@@ -274,6 +295,12 @@ fn print(id: u64) {
     unsafe { (api.print)(object.as_ptr().cast()) };
 }
 
+fn guarded(id: u64, work: impl FnOnce()) {
+    if panic::catch_unwind(AssertUnwindSafe(work)).is_err() {
+        finish(id, true);
+    }
+}
+
 fn finish(id: u64, failed: bool) {
     if let Some(job) = JOBS.with_borrow_mut(|jobs| jobs.remove(&id)) {
         let answer = if failed || job.failed {
@@ -282,5 +309,31 @@ fn finish(id: u64, failed: bool) {
             Ok(())
         };
         let _ = job.sender.send(answer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_a_callback_answers_the_job_with_a_backend_error() {
+        let (sender, mut receiver) = oneshot::channel();
+        JOBS.with_borrow_mut(|jobs| {
+            jobs.insert(
+                0,
+                Job {
+                    view: glib::Object::new::<glib::Object>(),
+                    operation: None,
+                    failed: false,
+                    margin: 0.0,
+                    target: glib::GString::from("file:///unused"),
+                    sender,
+                },
+            );
+        });
+        guarded(0, || panic!("a callback failed"));
+        let answer = receiver.try_recv().expect("the job was answered");
+        assert_eq!(answer.unwrap_err().kind(), ErrorKind::Backend);
     }
 }
