@@ -3,7 +3,8 @@ use nsh_pdf_export::{HtmlOptions, PdfExport};
 use {
     base64::{Engine as _, engine::general_purpose::STANDARD},
     lopdf::{Document, Object},
-    std::path::Path,
+    nsh_pdf_export::PdfExportError,
+    std::{io::Write as _, path::Path},
 };
 
 use crate::support::{Scratch, render, run};
@@ -80,6 +81,41 @@ fn address(path: &Path) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn window_station_is_interactive() -> bool {
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::StationsAndDesktops::{
+            GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+        },
+        UI::WindowsAndMessaging::WSF_VISIBLE,
+    };
+
+    let mut flags = USEROBJECTFLAGS::default();
+    // SAFETY: the station handle is the process's own, and the buffer is a USEROBJECTFLAGS of that size.
+    unsafe {
+        let station = GetProcessWindowStation().expect("every process has a window station");
+        GetUserObjectInformationW(
+            HANDLE(station.0),
+            UOI_FLAGS,
+            Some((&raw mut flags).cast()),
+            size_of::<USEROBJECTFLAGS>() as u32,
+            None,
+        )
+        .expect("the window station's flags can be read");
+    }
+    flags.dwFlags & WSF_VISIBLE as u32 != 0
+}
+
+#[cfg(target_os = "windows")]
+fn has_no_desktop_for_webview2(error: &PdfExportError) -> bool {
+    const INVALID_WINDOW_HANDLE: i64 = 0x8007_0578_u32 as i32 as i64;
+    // why: WebView2 is unsupported without an interactive desktop, as over SSH; GitHub's runner must still draw.
+    error.status() == Some(INVALID_WINDOW_HANDLE)
+        && std::env::var_os("GITHUB_ACTIONS").is_none()
+        && !window_station_is_interactive()
+}
+
+#[cfg(target_os = "windows")]
 #[test]
 fn html_text_gets_inline_images_and_no_local_or_share_files() {
     let scratch = Scratch::new("html-files");
@@ -109,8 +145,17 @@ fn html_text_gets_inline_images_and_no_local_or_share_files() {
             base_url,
             ..HtmlOptions::default()
         };
-        let bytes = run(PdfExport::with_default_backend().convert_html(&html, &options))
-            .expect("this system can draw HTML");
+        let bytes = match run(PdfExport::with_default_backend().convert_html(&html, &options)) {
+            Ok(bytes) => bytes,
+            Err(error) if has_no_desktop_for_webview2(&error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "NOT CHECKED: WebView2 cannot start without an interactive desktop"
+                );
+                return;
+            }
+            Err(error) => panic!("this system can draw HTML: {error:?}"),
+        };
         let widths = image_widths(&bytes);
         assert!(widths.contains(&i64::from(INLINE_SIDE)), "{widths:?}");
         assert!(!widths.contains(&i64::from(LOCAL_SIDE)), "{widths:?}");

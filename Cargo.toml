@@ -92,5 +92,10 @@ lopdf = { version = "0.48.0", default-features = false }
 serde_json = "1.0.145"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.dev.package."*"]
 opt-level = 2
