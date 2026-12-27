@@ -31,6 +31,7 @@ const MESSAGES: Record<PdfExportErrorCode, string> = {
   ERR_PDF_EXPORT_IN_PROGRESS: "Another export or print is already running. Wait for it to finish.",
   ERR_PDF_EXPORT_FONT_NOT_FOUND: "The requested font is not available.",
   ERR_PDF_EXPORT_FONT_INVALID: "The font bytes could not be read.",
+  ERR_PDF_EXPORT_GLYPH_MISSING: "No available font can draw some of the text.",
   ERR_PDF_EXPORT_WRITE_FAILED: "The file could not be written.",
   ERR_PDF_EXPORT_NO_PRINTER: "No printer is available.",
   ERR_PDF_EXPORT_PRINT_FAILED: "The print job failed.",
