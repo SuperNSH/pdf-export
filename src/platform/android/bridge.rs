@@ -32,6 +32,7 @@ const NO_ACTIVITY: i32 = 4;
 const TIMEOUT: i32 = 5;
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
+static CANCELS: AtomicI64 = AtomicI64::new(0);
 
 struct Remove(PathBuf);
 
@@ -165,6 +166,7 @@ pub(super) async fn print(
 }
 
 pub(super) fn cancel() -> Result<(), PdfExportError> {
+    CANCELS.fetch_add(1, Ordering::SeqCst);
     call(|env| {
         let bridge = class(env, BRIDGE)?;
         env.call_static_method(&bridge, "cancelAll", "()V", &[])?
@@ -176,6 +178,7 @@ pub(super) async fn save_dialog(
     bytes: Vec<u8>,
     suggested_name: &str,
 ) -> Result<PathBuf, PdfExportError> {
+    let cancels = CANCELS.load(Ordering::SeqCst);
     let started = call(|env| {
         let action = env.new_string("android.intent.action.CREATE_DOCUMENT")?;
         let intent = env.new_object(
@@ -233,6 +236,10 @@ pub(super) async fn save_dialog(
             .l()?;
         text(env, uri)
     })?;
+    if CANCELS.load(Ordering::SeqCst) != cancels {
+        discard(&target)?;
+        return Err(PdfExportError::new(ErrorKind::Cancelled));
+    }
     let written = target.clone();
     let saved = task::blocking(move || {
         call(|env| {
@@ -256,6 +263,20 @@ pub(super) async fn save_dialog(
         return Err(PdfExportError::new(ErrorKind::WriteFailed));
     }
     Ok(PathBuf::from(target))
+}
+
+fn discard(target: &str) -> Result<(), PdfExportError> {
+    call(|env| {
+        let bridge = class(env, BRIDGE)?;
+        let target = env.new_string(target)?;
+        env.call_static_method(
+            &bridge,
+            "discard",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(&application()), JValue::Object(&target)],
+        )?
+        .v()
+    })
 }
 
 pub(super) async fn convert(page: Page) -> Result<Vec<u8>, PdfExportError> {

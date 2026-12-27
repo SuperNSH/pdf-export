@@ -62,6 +62,18 @@ fn file_name(suggested: &str) -> &str {
         .unwrap_or("document.pdf")
 }
 
+pub(super) fn cancel() {
+    DispatchQueue::main().exec_async(|| {
+        for (_, open) in OPEN.with_borrow_mut(std::mem::take) {
+            open.picker
+                .dismissViewControllerAnimated_completion(true, None);
+            let _ = open
+                .sender
+                .send(Err(PdfExportError::new(ErrorKind::Cancelled)));
+        }
+    });
+}
+
 pub(super) async fn export(bytes: Vec<u8>, suggested_name: &str) -> Answer {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let folder = std::env::temp_dir().join(format!("nsh-pdf-export-{}-{id}", std::process::id()));

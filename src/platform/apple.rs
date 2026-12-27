@@ -166,7 +166,10 @@ impl Backend for AppleBackend {
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
         #[cfg(target_os = "ios")]
-        sheet::dismiss();
+        {
+            sheet::dismiss();
+            picker::cancel();
+        }
         Box::pin(async { Ok(()) })
     }
 }

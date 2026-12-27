@@ -116,6 +116,10 @@ public final class PdfBridge {
         return false;
     }
 
+    public static void discard(Context context, String target) {
+        delete(context.getContentResolver(), Uri.parse(target));
+    }
+
     private static void delete(ContentResolver resolver, Uri uri) {
         try {
             DocumentsContract.deleteDocument(resolver, uri);
