@@ -18,14 +18,12 @@ use webview2_com::{
 };
 use windows::{
     Win32::{
-        Foundation::HWND,
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE,
-            PeekMessageW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+            DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
         },
     },
-    core::{BOOL, Error as WindowsError, HSTRING, Interface, PCWSTR, w},
+    core::{BOOL, Error as WindowsError, HSTRING, Interface, PCWSTR},
 };
 
 use crate::{
@@ -54,39 +52,6 @@ impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: balances the CoInitializeEx above on the same thread.
         unsafe { CoUninitialize() };
-    }
-}
-
-struct Window(HWND);
-
-impl Window {
-    fn message_only() -> Result<Self, PdfExportError> {
-        // SAFETY: a system window class and no borrowed pointers.
-        unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WINDOW_STYLE::default(),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                None,
-                None,
-            )
-        }
-        .map(Self)
-        .map_err(backend)
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        // SAFETY: the window was created on this thread.
-        let _ = unsafe { DestroyWindow(self.0) };
     }
 }
 
@@ -134,7 +99,6 @@ fn wait<T>(deadline: Instant, receiver: &mpsc::Receiver<T>) -> Result<T, PdfExpo
 pub(super) fn convert(page: Page, bound: Duration) -> Result<Vec<u8>, PdfExportError> {
     let deadline = Instant::now() + bound;
     let _apartment = Apartment::enter()?;
-    let window = Window::message_only()?;
     let folder = Folder(std::env::temp_dir().join(format!(
         "nsh-pdf-export-html-{}-{}",
         std::process::id(),
@@ -146,13 +110,12 @@ pub(super) fn convert(page: Page, bound: Duration) -> Result<Vec<u8>, PdfExportE
     let html = with_base(&page.html, page.base_url.as_deref());
     std::fs::write(&source, format!("\u{feff}{html}")).map_err(failed_write)?;
     let output = folder.0.join("page.pdf");
-    render(&page, window.0, &folder.0, &output, deadline)?;
+    render(&page, &folder.0, &output, deadline)?;
     std::fs::read(&output).map_err(|_| PdfExportError::new(ErrorKind::Backend))
 }
 
 fn render(
     page: &Page,
-    window: HWND,
     folder: &Path,
     output: &Path,
     deadline: Instant,
@@ -191,8 +154,8 @@ fn render(
             Ok(())
         },
     ));
-    // SAFETY: the window belongs to this thread.
-    unsafe { environment.CreateCoreWebView2Controller(window, &handler) }.map_err(backend)?;
+    // SAFETY: HWND_MESSAGE is a constant parent for a WebView2 nobody sees, and the handler is live.
+    unsafe { environment.CreateCoreWebView2Controller(HWND_MESSAGE, &handler) }.map_err(backend)?;
     let controller = Controller(
         wait(deadline, &receiver)?
             .map_err(backend)?
