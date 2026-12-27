@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "android")]
+mod bridge;
+
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
     error::{ErrorKind, PdfExportError},
@@ -24,7 +27,36 @@ fn not_supported<T>() -> BackendFuture<'static, Result<T, PdfExportError>> {
 
 impl Backend for AndroidBackend {
     fn supports(&self, capability: Capability) -> bool {
-        matches!(capability, Capability::CreatePdf | Capability::SaveToPath)
+        match capability {
+            Capability::CreatePdf | Capability::SaveToPath => true,
+            Capability::SaveDialog | Capability::ConvertHtml | Capability::Print => {
+                cfg!(target_os = "android")
+            }
+            Capability::ListPrinters => false,
+        }
+    }
+
+    fn waits_for_user(&self, capability: Capability) -> bool {
+        matches!(capability, Capability::SaveDialog | Capability::Print)
+    }
+
+    #[cfg(target_os = "android")]
+    fn exports_with_dialog(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "android")]
+    fn export_with_dialog<'a>(
+        &'a self,
+        source: &'a PdfSource,
+        options: &'a ExportOptions,
+        suggested_name: &'a str,
+    ) -> BackendFuture<'a, Result<PathBuf, PdfExportError>> {
+        Box::pin(async move {
+            let font = options.font.as_deref().or(Some(FONT));
+            let bytes = build_pdf(source, options, font).await?;
+            bridge::save_dialog(bytes, suggested_name).await
+        })
     }
 
     fn create_pdf(
@@ -66,15 +98,36 @@ impl Backend for AndroidBackend {
         _html: &str,
         _options: &HtmlOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        not_supported()
+        #[cfg(target_os = "android")]
+        {
+            let page = super::html::prepare(_html, _options);
+            Box::pin(async move { bridge::convert(page?).await })
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            not_supported()
+        }
     }
 
     fn print_pdf(
         &self,
         _pdf: &[u8],
-        _options: &PrintOptions,
+        options: &PrintOptions,
     ) -> BackendFuture<'_, Result<PrintJob, PdfExportError>> {
-        not_supported()
+        if options.copies.unwrap_or(1) != 1 || options.printer_name.is_some() {
+            return Box::pin(async { Err(PdfExportError::new(ErrorKind::InvalidArgument)) });
+        }
+        #[cfg(target_os = "android")]
+        {
+            if _pdf.is_empty() {
+                return Box::pin(async { Err(PdfExportError::new(ErrorKind::InvalidArgument)) });
+            }
+            Box::pin(bridge::print(_pdf.to_vec(), options.job_name.clone()))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            not_supported()
+        }
     }
 
     fn list_printers(&self) -> BackendFuture<'_, Result<Vec<Printer>, PdfExportError>> {
@@ -82,7 +135,14 @@ impl Backend for AndroidBackend {
     }
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
-        Box::pin(async { Ok(()) })
+        #[cfg(target_os = "android")]
+        {
+            Box::pin(async { bridge::cancel() })
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Box::pin(async { Ok(()) })
+        }
     }
 }
 
@@ -118,58 +178,64 @@ mod tests {
     }
 
     #[test]
-    fn supports_reports_the_v1_matrix() {
+    fn supports_reports_the_matrix() {
         let backend = AndroidBackend::new();
         assert!(backend.supports(Capability::CreatePdf));
         assert!(backend.supports(Capability::SaveToPath));
-        for unsupported in [
+        assert!(!backend.supports(Capability::ListPrinters));
+        for capability in [
             Capability::SaveDialog,
             Capability::ConvertHtml,
             Capability::Print,
-            Capability::ListPrinters,
         ] {
-            assert!(!backend.supports(unsupported));
+            assert_eq!(backend.supports(capability), cfg!(target_os = "android"));
         }
     }
 
     #[test]
-    fn print_pdf_refuses_with_the_stable_code() {
-        let Err(error) =
-            block_on(AndroidBackend::new().print_pdf(b"%PDF".as_slice(), &PrintOptions::default()))
-        else {
-            panic!("printing must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+    fn the_print_screen_and_the_save_screen_wait_for_the_user() {
+        let backend = AndroidBackend::new();
+        assert!(backend.waits_for_user(Capability::Print));
+        assert!(backend.waits_for_user(Capability::SaveDialog));
+        assert!(!backend.waits_for_user(Capability::ConvertHtml));
     }
 
     #[test]
-    fn pick_save_path_refuses_with_the_stable_code() {
-        let Err(error) = block_on(AndroidBackend::new().pick_save_path("report.pdf")) else {
-            panic!("the picker must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+    fn a_printer_name_or_copies_are_refused_because_the_print_screen_owns_them() {
+        for options in [
+            PrintOptions {
+                copies: Some(2),
+                ..PrintOptions::default()
+            },
+            PrintOptions {
+                copies: Some(0),
+                ..PrintOptions::default()
+            },
+            PrintOptions {
+                printer_name: Some("Office".to_owned()),
+                ..PrintOptions::default()
+            },
+        ] {
+            let Err(error) = block_on(AndroidBackend::new().print_pdf(b"%PDF", &options)) else {
+                panic!("the option must refuse");
+            };
+            assert_eq!(error.code(), "ERR_PDF_EXPORT_INVALID_ARGUMENT");
+        }
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
-    fn list_printers_refuses_with_the_stable_code() {
-        let Err(error) = block_on(AndroidBackend::new().list_printers()) else {
-            panic!("listing must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
-    }
-
-    #[test]
-    fn convert_html_refuses_with_the_stable_code() {
-        let Err(error) =
-            block_on(AndroidBackend::new().convert_html("<p>Report</p>", &HtmlOptions::default()))
-        else {
-            panic!("conversion must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+    fn system_calls_are_not_supported_off_android() {
+        let backend = AndroidBackend::new();
+        for error in [
+            block_on(backend.print_pdf(b"%PDF", &PrintOptions::default())).unwrap_err(),
+            block_on(backend.pick_save_path("report.pdf")).unwrap_err(),
+            block_on(backend.list_printers()).unwrap_err(),
+            block_on(backend.convert_html("<p>Report</p>", &HtmlOptions::default())).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), ErrorKind::NotSupported);
+            assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+        }
     }
 
     #[test]

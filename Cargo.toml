@@ -8,7 +8,7 @@ repository = "https://github.com/SuperNSH/pdf-export"
 authors = ["hmziqrs"]
 readme = "README.md"
 keywords = ["nshm", "nsh", "pdf", "export", "printing"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**", "/assets/**"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**", "/assets/**", "/android/**"]
 
 [workspace]
 exclude = ["examples"]
@@ -59,9 +59,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 "com.apple.security.print" = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.22.4"
+nsh-platform-android = { version = "0.11.1", default-features = false }
 ndk-context = "0.1.1"
-libc = "0.2.191"
+
+[package.metadata.nsh.android]
+libraries = ["android/nsh-pdf-export.jar"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Foundation"] }
