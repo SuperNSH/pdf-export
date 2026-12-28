@@ -123,10 +123,7 @@ impl FakeBackend {
 }
 
 async fn after_delay(delay: Duration) {
-    #[cfg(not(target_arch = "wasm32"))]
-    tokio::time::sleep(delay).await;
-    #[cfg(target_arch = "wasm32")]
-    let _ = delay;
+    crate::task::sleep(delay).await;
 }
 
 impl Backend for FakeBackend {

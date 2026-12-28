@@ -143,7 +143,7 @@ fn web_print_is_not_available() {
 }
 
 #[test]
-fn android_print_is_not_supported() {
+fn android_print_is_not_supported_off_android() {
     let backend = AndroidBackend::new();
     run(async {
         assert!(!backend.supports(nsh_pdf_export::Capability::Print));
@@ -157,26 +157,45 @@ fn android_print_is_not_supported() {
 }
 
 #[test]
-fn macos_print_is_not_supported_in_v1() {
-    let backend = AppleBackend::new();
+fn apple_printing_never_sends_an_empty_document() {
+    let expected = if cfg!(target_os = "macos") {
+        nsh_pdf_export::ErrorKind::InvalidArgument
+    } else {
+        nsh_pdf_export::ErrorKind::NotSupported
+    };
     run(async {
-        let error = backend
-            .print_pdf(b"%PDF-1.7", &PrintOptions::default())
+        let error = AppleBackend::new()
+            .print_pdf(b"", &PrintOptions::default())
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), nsh_pdf_export::ErrorKind::NotSupported);
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+        assert_eq!(error.kind(), expected);
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn html_options_are_checked_before_converting() {
+    let options = HtmlOptions {
+        padding_mm: Some(-1.0),
+        ..HtmlOptions::default()
+    };
+    run(async {
+        let error = default_backend()
+            .convert_html("<p>Hello</p>", &options)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), nsh_pdf_export::ErrorKind::InvalidArgument);
     });
 }
 
 #[test]
-fn convert_html_is_not_supported_in_v1() {
+fn convert_html_is_refused_where_there_is_no_converter() {
     run(async {
-        let native = default_backend()
+        let android = AndroidBackend::new()
             .convert_html("<p>Hello</p>", &HtmlOptions::default())
             .await
             .unwrap_err();
-        assert_eq!(native.kind(), nsh_pdf_export::ErrorKind::NotSupported);
+        assert_eq!(android.kind(), nsh_pdf_export::ErrorKind::NotSupported);
         let web = WebBackend::new()
             .convert_html("<p>Hello</p>", &HtmlOptions::default())
             .await

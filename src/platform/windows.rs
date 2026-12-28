@@ -5,6 +5,13 @@ use crate::error::{ErrorKind, PdfExportError};
 use crate::export::build_pdf;
 use crate::options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions};
 
+#[cfg(target_os = "windows")]
+mod print;
+#[cfg(target_os = "windows")]
+mod spool;
+#[cfg(target_os = "windows")]
+mod webview;
+
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
 
 pub struct WindowsBackend;
@@ -25,9 +32,14 @@ impl Backend for WindowsBackend {
     fn supports(&self, capability: Capability) -> bool {
         match capability {
             Capability::CreatePdf | Capability::SaveToPath | Capability::SaveDialog => true,
-            Capability::ConvertHtml => false,
-            Capability::Print | Capability::ListPrinters => cfg!(target_os = "windows"),
+            Capability::ConvertHtml | Capability::Print | Capability::ListPrinters => {
+                cfg!(target_os = "windows")
+            }
         }
+    }
+
+    fn waits_for_user(&self, capability: Capability) -> bool {
+        matches!(capability, Capability::SaveDialog | Capability::Print)
     }
 
     fn create_pdf(
@@ -70,7 +82,19 @@ impl Backend for WindowsBackend {
         _html: &str,
         _options: &HtmlOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        Box::pin(async { Err(PdfExportError::new(ErrorKind::NotSupported)) })
+        #[cfg(target_os = "windows")]
+        {
+            let page = super::html::prepare(_html, _options);
+            Box::pin(async move {
+                let page = page?;
+                let converted = crate::task::blocking(move || webview::convert(page, CALL_BOUND));
+                crate::task::bounded(CALL_BOUND + CALL_BOUND, converted).await??
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Box::pin(async { Err(PdfExportError::new(ErrorKind::NotSupported)) })
+        }
     }
 
     fn print_pdf(
@@ -98,7 +122,7 @@ impl Backend for WindowsBackend {
 }
 
 #[cfg(target_os = "windows")]
-const CALL_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+const CALL_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(target_os = "windows")]
 async fn dispatch_print(
@@ -107,14 +131,10 @@ async fn dispatch_print(
     job_name: Option<String>,
     copies: u32,
 ) -> Result<PrintJob, PdfExportError> {
-    let job = tokio::task::spawn_blocking(move || {
-        spool::print(&pdf, printer.as_deref(), job_name.as_deref(), copies)
+    let job = crate::task::blocking(move || {
+        print::print(&pdf, printer.as_deref(), job_name.as_deref(), copies)
     });
-    let job = match tokio::time::timeout(CALL_BOUND, job).await {
-        Ok(Ok(job)) => job?,
-        Ok(Err(_panic)) => return Err(PdfExportError::new(ErrorKind::PrintFailed)),
-        Err(_elapsed) => return Err(PdfExportError::new(ErrorKind::Timeout)),
-    };
+    let job = crate::task::bounded(crate::export::DIALOG_BOUND, job).await???;
     Ok(PrintJob { id: i64::from(job) })
 }
 
@@ -130,233 +150,12 @@ async fn dispatch_print(
 
 #[cfg(target_os = "windows")]
 async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
-    let list = tokio::task::spawn_blocking(spool::list);
-    match tokio::time::timeout(CALL_BOUND, list).await {
-        Ok(Ok(list)) => list,
-        Ok(Err(_panic)) => Err(PdfExportError::new(ErrorKind::Backend)),
-        Err(_elapsed) => Err(PdfExportError::new(ErrorKind::Timeout)),
-    }
+    crate::task::bounded(CALL_BOUND, crate::task::blocking(spool::list)).await??
 }
 
 #[cfg(not(target_os = "windows"))]
 async fn dispatch_list_printers() -> Result<Vec<Printer>, PdfExportError> {
     Err(PdfExportError::new(ErrorKind::NotSupported))
-}
-
-#[cfg(target_os = "windows")]
-mod spool {
-    use windows::Win32::Foundation::{ERROR_INVALID_NAME, ERROR_INVALID_PRINTER_NAME};
-    use windows::Win32::Graphics::Printing::{
-        ClosePrinter, DOC_INFO_1W, EndDocPrinter, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
-        PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
-        StartDocPrinterW, WritePrinter,
-    };
-    use windows::core::{Error as WindowsError, HRESULT, HSTRING, PCWSTR, PWSTR};
-
-    use crate::backend::Printer;
-    use crate::error::{ErrorKind, PdfExportError};
-
-    const LEVEL_4: u32 = 4;
-    const ENUMERATION_CAP: usize = 1024 * 1024;
-    const DEFAULT_NAME_CAP: usize = ENUMERATION_CAP / 2;
-    const RAW_DATATYPE: &str = "RAW";
-    const DEFAULT_JOB_NAME: &str = "PDF document";
-
-    struct Spooler(PRINTER_HANDLE);
-
-    impl Drop for Spooler {
-        fn drop(&mut self) {
-            // SAFETY: the handle came from OpenPrinterW below and closes exactly once, here.
-            let _ = unsafe { ClosePrinter(self.0) };
-        }
-    }
-
-    pub(super) fn print(
-        pdf: &[u8],
-        printer: Option<&str>,
-        job_name: Option<&str>,
-        copies: u32,
-    ) -> Result<u32, PdfExportError> {
-        if pdf.is_empty() {
-            return Err(PdfExportError::new(ErrorKind::InvalidArgument));
-        }
-        let printer = match printer {
-            Some(name) => name.to_string(),
-            None => default_printer()?,
-        };
-        let job_name = job_name.unwrap_or(DEFAULT_JOB_NAME).to_string();
-
-        let wide_name = HSTRING::from(printer.as_str());
-        let mut handle = PRINTER_HANDLE::default();
-        // SAFETY: writes only through the out-pointer we own.
-        match unsafe { OpenPrinterW(&wide_name, &mut handle, None) } {
-            Ok(()) => {}
-            Err(e)
-                if e.code() == HRESULT::from_win32(ERROR_INVALID_NAME.0)
-                    || e.code() == HRESULT::from_win32(ERROR_INVALID_PRINTER_NAME.0) =>
-            {
-                return Err(PdfExportError::new(ErrorKind::NoPrinter));
-            }
-            Err(e) => return Err(failed(e)),
-        }
-        let handle = Spooler(handle);
-
-        let mut job_id = 0;
-        for _ in 0..copies {
-            job_id = start_and_write(handle.0, &job_name, pdf)?;
-        }
-        Ok(job_id)
-    }
-
-    pub(super) fn list() -> Result<Vec<Printer>, PdfExportError> {
-        let default = default_printer().ok();
-        let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-        let mut needed = 0u32;
-        let mut returned = 0u32;
-        // SAFETY: the probe passes no buffer, so the spooler only sizes; both out-pointers are ours.
-        let probe = unsafe {
-            EnumPrintersW(
-                flags,
-                PCWSTR::null(),
-                LEVEL_4,
-                None,
-                &mut needed,
-                &mut returned,
-            )
-        };
-        if needed == 0 {
-            return match probe {
-                Ok(()) => Ok(Vec::new()),
-                Err(e) => Err(backend(e)),
-            };
-        }
-        let size = needed as usize;
-        if size > ENUMERATION_CAP {
-            return Err(PdfExportError::new(ErrorKind::Backend));
-        }
-        let mut buffer = vec![0u8; size];
-        let mut returned = 0u32;
-        // SAFETY: `buffer` holds the `needed` bytes the probe asked for; the spooler fills it.
-        unsafe {
-            EnumPrintersW(
-                flags,
-                PCWSTR::null(),
-                LEVEL_4,
-                Some(&mut buffer),
-                &mut needed,
-                &mut returned,
-            )
-        }
-        .map_err(backend)?;
-
-        let stride = std::mem::size_of::<PRINTER_INFO_4W>();
-        let count = returned as usize;
-        if count.saturating_mul(stride) > buffer.len() {
-            return Err(PdfExportError::new(ErrorKind::Backend));
-        }
-        let mut printers = Vec::with_capacity(count);
-        for index in 0..count {
-            // SAFETY: the offset stays inside the buffer, and read_unaligned
-            let info = unsafe {
-                buffer
-                    .as_ptr()
-                    .add(index * stride)
-                    .cast::<PRINTER_INFO_4W>()
-                    .read_unaligned()
-            };
-            if info.pPrinterName.0.is_null() {
-                continue;
-            }
-            // SAFETY: the spooler NUL-terminates the names it wrote into our buffer.
-            let name = unsafe { info.pPrinterName.to_string() }.unwrap_or_default();
-            if name.is_empty() {
-                continue;
-            }
-            let is_default = default.as_deref() == Some(name.as_str());
-            printers.push(Printer { name, is_default });
-        }
-        Ok(printers)
-    }
-
-    fn default_printer() -> Result<String, PdfExportError> {
-        let mut len = 0u32;
-        // SAFETY: the probe passes no buffer, so only our out-pointer is touched.
-        let probed = unsafe { GetDefaultPrinterW(None, &mut len) };
-        if !probed.as_bool() && len == 0 {
-            return Err(PdfExportError::new(ErrorKind::NoPrinter));
-        }
-        if len as usize > DEFAULT_NAME_CAP {
-            return Err(backend(WindowsError::from_thread()));
-        }
-        let mut buffer = vec![0u16; len as usize];
-        // SAFETY: `buffer` holds the `len` wide characters the probe asked for.
-        let filled =
-            unsafe { GetDefaultPrinterW(Some(PWSTR::from_raw(buffer.as_mut_ptr())), &mut len) };
-        if !filled.as_bool() {
-            return Err(PdfExportError::new(ErrorKind::NoPrinter));
-        }
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        let name = String::from_utf16_lossy(&buffer[..end]);
-        if name.is_empty() {
-            return Err(PdfExportError::new(ErrorKind::NoPrinter));
-        }
-        Ok(name)
-    }
-
-    fn start_and_write(
-        handle: PRINTER_HANDLE,
-        job_name: &str,
-        pdf: &[u8],
-    ) -> Result<u32, PdfExportError> {
-        let doc_name = HSTRING::from(job_name);
-        let datatype = HSTRING::from(RAW_DATATYPE);
-        let doc = DOC_INFO_1W {
-            pDocName: PWSTR::from_raw(doc_name.as_ptr().cast_mut()),
-            pOutputFile: PWSTR::null(),
-            pDatatype: PWSTR::from_raw(datatype.as_ptr().cast_mut()),
-        };
-        // SAFETY: the handle is open, level 1 matches DOC_INFO_1W, and the
-        let job_id = unsafe { StartDocPrinterW(handle, 1, &doc) };
-        if job_id == 0 {
-            return Err(failed(WindowsError::from_thread()));
-        }
-        let written = write_all(handle, pdf);
-        // SAFETY: the job started above, so it is ended whatever became of its bytes.
-        let ended = unsafe { EndDocPrinter(handle) }.as_bool();
-        match (written, ended) {
-            (Ok(()), true) => Ok(job_id),
-            (Err(e), _) => Err(e),
-            (Ok(()), false) => Err(failed(WindowsError::from_thread())),
-        }
-    }
-
-    fn write_all(handle: PRINTER_HANDLE, pdf: &[u8]) -> Result<(), PdfExportError> {
-        let mut offset = 0usize;
-        while offset < pdf.len() {
-            let remaining = pdf.len() - offset;
-            let len = remaining.min(u32::MAX as usize) as u32;
-            let mut written = 0u32;
-            // SAFETY: pointer and length describe the unwritten bytes; the
-            let ok =
-                unsafe { WritePrinter(handle, pdf[offset..].as_ptr().cast(), len, &mut written) };
-            if !ok.as_bool() {
-                return Err(failed(WindowsError::from_thread()));
-            }
-            if written == 0 {
-                return Err(PdfExportError::new(ErrorKind::PrintFailed));
-            }
-            offset += written as usize;
-        }
-        Ok(())
-    }
-
-    fn failed(error: WindowsError) -> PdfExportError {
-        PdfExportError::with_status(ErrorKind::PrintFailed, i64::from(error.code().0))
-    }
-
-    fn backend(error: WindowsError) -> PdfExportError {
-        PdfExportError::with_status(ErrorKind::Backend, i64::from(error.code().0))
-    }
 }
 
 #[cfg(test)]
@@ -377,7 +176,10 @@ mod tests {
         assert!(backend.supports(Capability::CreatePdf));
         assert!(backend.supports(Capability::SaveToPath));
         assert!(backend.supports(Capability::SaveDialog));
-        assert!(!backend.supports(Capability::ConvertHtml));
+        assert_eq!(
+            backend.supports(Capability::ConvertHtml),
+            cfg!(target_os = "windows")
+        );
         assert_eq!(
             backend.supports(Capability::Print),
             cfg!(target_os = "windows")
@@ -388,8 +190,9 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[tokio::test]
-    async fn html_conversion_is_not_supported() {
+    async fn html_conversion_is_not_supported_off_windows() {
         let error = WindowsBackend::new()
             .convert_html("<p>hello</p>", &HtmlOptions::default())
             .await

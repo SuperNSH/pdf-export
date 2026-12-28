@@ -9,7 +9,14 @@ interface Running {
   cancel(error: PdfExportError): void;
 }
 
+interface Step {
+  settled(): boolean;
+  bound(timeoutMs: number): void;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+const DIALOG_TIMEOUT_MS = 60 * 60 * 1000;
 
 const CANCEL_TIMEOUT_MS = 1_000;
 
@@ -43,13 +50,22 @@ export class PdfExport {
   }
 
   savePdfWithDialog(source: PdfSource, options: ExportOptions = {}, suggestedName?: string): Promise<string> {
-    return this.start(sourceError(source, options), async (backend) => {
-      const picked = await backend.pickSavePath(suggestedName ?? "document.pdf");
-      if (picked === null || picked === undefined) {
-        throw pdfExportError("ERR_PDF_EXPORT_CANCELLED");
-      }
-      return backend.savePdf(source, options, picked);
-    });
+    const name = suggestedName ?? "document.pdf";
+    return this.start(
+      sourceError(source, options),
+      async (backend, step) => {
+        if (backend.exportWithDialog !== undefined) {
+          return backend.exportWithDialog(source, options, name);
+        }
+        const picked = await backend.pickSavePath(name);
+        if (step.settled() || picked === null || picked === undefined) {
+          throw pdfExportError("ERR_PDF_EXPORT_CANCELLED");
+        }
+        step.bound(this.timeoutMs);
+        return backend.savePdf(source, options, picked);
+      },
+      DIALOG_TIMEOUT_MS,
+    );
   }
 
   convertHtml(html: string, options: HtmlOptions = {}): Promise<Uint8Array> {
@@ -63,7 +79,8 @@ export class PdfExport {
       Number.isInteger(copies) && copies >= 1 && copies <= 999
         ? null
         : pdfExportError("ERR_PDF_EXPORT_INVALID_ARGUMENT");
-    return this.start(error, () => this.backend.printPdf(pdf, options));
+    const bound = this.backend.waitsForUser?.("print") === true ? DIALOG_TIMEOUT_MS : this.timeoutMs;
+    return this.start(error, () => this.backend.printPdf(pdf, options), bound);
   }
 
   listPrinters(): Promise<Printer[]> {
@@ -79,7 +96,10 @@ export class PdfExport {
     await attemptCancel(this.backend);
   }
 
-  private operation<T>(invoke: (backend: Backend) => Promise<T>): Promise<T> {
+  private operation<T>(
+    invoke: (backend: Backend, step: Step) => Promise<T>,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
     if (this.running !== null) {
       return Promise.reject(pdfExportError("ERR_PDF_EXPORT_IN_PROGRESS"));
     }
@@ -96,14 +116,21 @@ export class PdfExport {
         else reject(outcome.error);
       };
       this.running = running;
-      timer = setTimeout(() => {
-        if (this.running === running) this.running = null;
-        finish({ ok: false, error: pdfExportError("ERR_PDF_EXPORT_TIMEOUT") });
-        void attemptCancel(this.backend);
-      }, this.timeoutMs);
+      const step: Step = {
+        settled: () => settled,
+        bound: (ms) => {
+          if (settled) return;
+          if (timer !== null) clearTimeout(timer);
+          timer = setTimeout(() => {
+            finish({ ok: false, error: pdfExportError("ERR_PDF_EXPORT_TIMEOUT") });
+            void attemptCancel(this.backend);
+          }, ms);
+        },
+      };
+      step.bound(timeoutMs);
       let invoked: Promise<T>;
       try {
-        invoked = invoke(this.backend);
+        invoked = invoke(this.backend, step);
       } catch (error: unknown) {
         invoked = Promise.reject(error);
       }
@@ -114,8 +141,12 @@ export class PdfExport {
     });
   }
 
-  private start<T>(error: PdfExportError | null, invoke: (backend: Backend) => Promise<T>): Promise<T> {
-    return error !== null ? Promise.reject(error) : this.operation(invoke);
+  private start<T>(
+    error: PdfExportError | null,
+    invoke: (backend: Backend, step: Step) => Promise<T>,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
+    return error !== null ? Promise.reject(error) : this.operation(invoke, timeoutMs);
   }
 }
 

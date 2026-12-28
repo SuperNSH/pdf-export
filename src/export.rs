@@ -7,19 +7,18 @@ use std::{
 
 use tokio::sync::oneshot;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::options::size_mm;
-
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
     error::{ErrorKind, PdfExportError},
+    layout,
     options::{ExportOptions, HtmlOptions, PageSize, PdfSource, PrintOptions},
-    platform,
+    platform, task,
 };
 
 const DEFAULT_BOUND: Duration = Duration::from_secs(30);
 
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const DIALOG_BOUND: Duration = Duration::from_secs(60 * 60);
+
 const CANCEL_ATTEMPT_BOUND: Duration = Duration::from_millis(1000);
 
 #[derive(Clone)]
@@ -105,6 +104,14 @@ impl PdfExport {
         self.shared.backend().supports(capability)
     }
 
+    fn bound(&self) -> Duration {
+        *self
+            .shared
+            .bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub async fn create_pdf(
         &self,
         source: &PdfSource,
@@ -112,7 +119,8 @@ impl PdfExport {
     ) -> Result<Vec<u8>, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
-        self.operate(backend.create_pdf(source, options)).await
+        self.operate(self.bound(), backend.create_pdf(source, options))
+            .await
     }
 
     pub async fn save_pdf(
@@ -123,7 +131,8 @@ impl PdfExport {
     ) -> Result<PathBuf, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
-        self.operate(backend.save_pdf(source, options, path)).await
+        self.operate(self.bound(), backend.save_pdf(source, options, path))
+            .await
     }
 
     pub async fn save_pdf_with_dialog(
@@ -134,13 +143,18 @@ impl PdfExport {
     ) -> Result<PathBuf, PdfExportError> {
         check_source(source, options)?;
         let backend = self.shared.backend();
+        if backend.exports_with_dialog() {
+            let operation = backend.export_with_dialog(source, options, suggested_name);
+            return self.operate(DIALOG_BOUND, operation).await;
+        }
+        let write_bound = self.bound();
         let operation: BackendFuture<'_, Result<PathBuf, PdfExportError>> = Box::pin(async move {
             let Some(path) = backend.pick_save_path(suggested_name).await? else {
                 return Err(PdfExportError::new(ErrorKind::Cancelled));
             };
-            backend.save_pdf(source, options, &path).await
+            task::bounded(write_bound, backend.save_pdf(source, options, &path)).await?
         });
-        self.operate(operation).await
+        self.operate(DIALOG_BOUND, operation).await
     }
 
     pub async fn convert_html(
@@ -152,7 +166,8 @@ impl PdfExport {
             return Err(PdfExportError::new(ErrorKind::InvalidArgument));
         }
         let backend = self.shared.backend();
-        self.operate(backend.convert_html(html, options)).await
+        self.operate(self.bound(), backend.convert_html(html, options))
+            .await
     }
 
     pub async fn print_pdf(
@@ -165,12 +180,17 @@ impl PdfExport {
             return Err(PdfExportError::new(ErrorKind::InvalidArgument));
         }
         let backend = self.shared.backend();
-        self.operate(backend.print_pdf(pdf, options)).await
+        let bound = if backend.waits_for_user(Capability::Print) {
+            DIALOG_BOUND
+        } else {
+            self.bound()
+        };
+        self.operate(bound, backend.print_pdf(pdf, options)).await
     }
 
     pub async fn list_printers(&self) -> Result<Vec<Printer>, PdfExportError> {
         let backend = self.shared.backend();
-        self.operate(backend.list_printers()).await
+        self.operate(self.bound(), backend.list_printers()).await
     }
 
     pub async fn cancel(&self) -> Result<(), PdfExportError> {
@@ -184,15 +204,13 @@ impl PdfExport {
         if let Some((_, sender)) = waiting {
             let _ = sender.send(PdfExportError::new(ErrorKind::Cancelled));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
-        #[cfg(target_arch = "wasm32")]
-        let _ = self.shared.backend().cancel().await;
+        let _ = task::bounded(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
         Ok(())
     }
 
     async fn operate<T>(
         &self,
+        bound: Duration,
         operation: impl Future<Output = Result<T, PdfExportError>>,
     ) -> Result<T, PdfExportError> {
         let (sender, mut receiver) = oneshot::channel();
@@ -207,24 +225,11 @@ impl PdfExport {
             generation
         };
         let mut operation = Box::pin(operation);
-        #[cfg(not(target_arch = "wasm32"))]
-        let bound = *self
-            .shared
-            .bound
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        #[cfg(not(target_arch = "wasm32"))]
         let settled = tokio::select! {
             biased;
             answer = &mut operation => Outcome::Answer(answer),
             Ok(error) = &mut receiver => Outcome::Cancelled(error),
-            _ = tokio::time::sleep(bound) => Outcome::Expired,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let settled = tokio::select! {
-            biased;
-            answer = &mut operation => Outcome::Answer(answer),
-            Ok(error) = &mut receiver => Outcome::Cancelled(error),
+            () = task::sleep(bound) => Outcome::Expired,
         };
         match settled {
             Outcome::Answer(answer) => {
@@ -235,11 +240,9 @@ impl PdfExport {
                 self.shared.release(generation);
                 Err(error)
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Outcome::Expired => {
                 self.shared.release(generation);
-                let _ = tokio::time::timeout(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel())
-                    .await;
+                let _ = task::bounded(CANCEL_ATTEMPT_BOUND, self.shared.backend().cancel()).await;
                 Err(PdfExportError::new(ErrorKind::Timeout))
             }
         }
@@ -255,7 +258,6 @@ impl Default for PdfExport {
 enum Outcome<T> {
     Answer(Result<T, PdfExportError>),
     Cancelled(PdfExportError),
-    #[cfg(not(target_arch = "wasm32"))]
     Expired,
 }
 
@@ -276,74 +278,16 @@ fn check_source(source: &PdfSource, options: &ExportOptions) -> Result<(), PdfEx
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const FONT_SIZE_PT: f32 = 12.0;
-#[cfg(not(target_arch = "wasm32"))]
-const LEADING_PT: f32 = 16.8;
-#[cfg(not(target_arch = "wasm32"))]
-const MARGIN_MM: f32 = 15.0;
-
-#[cfg(not(target_arch = "wasm32"))]
-fn layout_document(
-    source: &PdfSource,
-    options: &ExportOptions,
-    font: Option<&[u8]>,
-) -> Result<printpdf::PdfDocument, PdfExportError> {
-    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
-    let parsed = printpdf::ParsedFont::from_bytes(font, 0, &mut Vec::new())
-        .ok_or_else(|| PdfExportError::new(ErrorKind::FontInvalid))?;
-    let title = options.title.as_deref().unwrap_or(&source.title);
-    let mut document = printpdf::PdfDocument::new(title);
-    let font_id = document.add_font(&parsed);
-    let page_size = options.page_size.unwrap_or(PageSize::A4);
-    let size = size_mm(&page_size);
-    let width = printpdf::Mm(size.width_mm as f32);
-    let height = printpdf::Mm(size.height_mm as f32);
-    let left = printpdf::Pt::from(printpdf::Mm(MARGIN_MM));
-    let first_baseline =
-        printpdf::Pt::from(height).0 - printpdf::Pt::from(printpdf::Mm(MARGIN_MM)).0 - LEADING_PT;
-    for page in &source.pages {
-        let mut ops = vec![
-            printpdf::Op::StartTextSection,
-            printpdf::Op::SetFont {
-                font: printpdf::PdfFontHandle::External(font_id.clone()),
-                size: printpdf::Pt(FONT_SIZE_PT),
-            },
-        ];
-        for (index, line) in page.lines.iter().enumerate() {
-            ops.push(printpdf::Op::SetTextCursor {
-                pos: printpdf::Point {
-                    x: left,
-                    y: printpdf::Pt(first_baseline - LEADING_PT * index as f32),
-                },
-            });
-            ops.push(printpdf::Op::ShowText {
-                items: vec![printpdf::TextItem::Text(line.clone())],
-            });
-        }
-        ops.push(printpdf::Op::EndTextSection);
-        document
-            .pages
-            .push(printpdf::PdfPage::new(width, height, ops));
-    }
-    Ok(document)
-}
-
 pub(crate) async fn build_pdf(
     source: &PdfSource,
     options: &ExportOptions,
     font: Option<&[u8]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (source, options, font);
-        Err(PdfExportError::new(ErrorKind::NotAvailable))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let document = layout_document(source, options, font)?;
-        Ok(document.save(&printpdf::PdfSaveOptions::default(), &mut Vec::new()))
-    }
+    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
+    let source = source.clone();
+    let options = options.clone();
+    let font = font.to_vec();
+    task::blocking(move || layout::render(&source, &options, &font)).await?
 }
 
 pub(crate) fn write_pdf_to_writer(
@@ -352,59 +296,12 @@ pub(crate) fn write_pdf_to_writer(
     font: Option<&[u8]>,
     writer: &mut dyn std::io::Write,
 ) -> Result<(), PdfExportError> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (source, options, font, writer);
-        Err(PdfExportError::new(ErrorKind::NotAvailable))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::io::Write as _;
-        let document = layout_document(source, options, font)?;
-        let mut writer = RecordingWrite {
-            inner: writer,
-            error: None,
-        };
-        document.save_writer(
-            &mut writer,
-            &printpdf::PdfSaveOptions::default(),
-            &mut Vec::new(),
-        );
-        let _ = writer.flush();
-        match writer.error {
-            Some(_) => Err(PdfExportError::new(ErrorKind::WriteFailed)),
-            None => Ok(()),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct RecordingWrite<'a> {
-    inner: &'a mut dyn std::io::Write,
-    error: Option<std::io::Error>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl std::io::Write for RecordingWrite<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self.inner.write(buf) {
-            written @ Ok(_) => written,
-            Err(error) => {
-                self.error = Some(error);
-                Err(std::io::Error::other("recorded"))
-            }
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self.inner.flush() {
-            flushed @ Ok(_) => flushed,
-            Err(error) => {
-                self.error = Some(error);
-                Err(std::io::Error::other("recorded"))
-            }
-        }
-    }
+    let font = font.ok_or_else(|| PdfExportError::new(ErrorKind::FontNotFound))?;
+    let bytes = layout::render(source, options, font)?;
+    writer
+        .write_all(&bytes)
+        .and_then(|()| writer.flush())
+        .map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -424,13 +321,8 @@ mod tests {
         )
     }
 
-    fn parse(bytes: &[u8]) -> printpdf::PdfDocument {
-        printpdf::PdfDocument::parse(
-            bytes,
-            &printpdf::PdfParseOptions::default(),
-            &mut Vec::new(),
-        )
-        .expect("the document parses back")
+    fn parse(bytes: &[u8]) -> lopdf::Document {
+        lopdf::Document::load_mem(bytes).expect("the document parses back")
     }
 
     #[tokio::test]
@@ -440,8 +332,8 @@ mod tests {
             .expect("the engine builds");
         assert!(bytes.starts_with(b"%PDF-"), "the bytes must be a PDF");
         let parsed = parse(&bytes);
-        assert_eq!(parsed.page_count(), 1);
-        let text = parsed.extract_text().concat().concat();
+        assert_eq!(parsed.get_pages().len(), 1);
+        let text = parsed.extract_text(&[1]).expect("the page has text");
         assert!(
             text.contains("Hello PDF"),
             "the page must carry the text, got {text:?}"
@@ -465,7 +357,7 @@ mod tests {
         let bytes = build_pdf(&source, &ExportOptions::default(), Some(TEST_FONT))
             .await
             .expect("two pages build");
-        assert_eq!(parse(&bytes).page_count(), 2);
+        assert_eq!(parse(&bytes).get_pages().len(), 2);
     }
 
     #[tokio::test]

@@ -1,12 +1,26 @@
 pub mod android;
 pub mod apple;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod cups;
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows",
+    test
+))]
+pub(crate) mod html;
 pub mod linux;
 pub mod web;
 pub mod windows;
 
 use std::{
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use nsh_core::file_dialog::FileFilter;
@@ -17,6 +31,7 @@ use crate::{
     error::{ErrorKind, PdfExportError},
     export::build_pdf,
     options::{ExportOptions, HtmlOptions, PdfSource, PrintOptions},
+    task,
 };
 
 const FONT: &[u8] = include_bytes!("../../assets/export-test-font.ttf");
@@ -175,19 +190,7 @@ pub(crate) async fn stream_pdf_to_path(
     let options = options.clone();
     let font = font.map(<[u8]>::to_vec);
     let path = path.to_path_buf();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            return match handle
-                .spawn_blocking(move || stream_to_file(&source, &options, font.as_deref(), &path))
-                .await
-            {
-                Ok(written) => written,
-                Err(_) => Err(PdfExportError::new(ErrorKind::Backend)),
-            };
-        }
-    }
-    stream_to_file(&source, &options, font.as_deref(), &path)
+    task::blocking(move || stream_to_file(&source, &options, font.as_deref(), &path)).await?
 }
 
 fn stream_to_file(
@@ -196,21 +199,92 @@ fn stream_to_file(
     font: Option<&[u8]>,
     path: &Path,
 ) -> Result<PathBuf, PdfExportError> {
-    use std::io::Write as _;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        std::fs::create_dir_all(parent).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
-    }
-    let file =
-        std::fs::File::create(path).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
-    let mut writer = std::io::BufWriter::new(file);
-    crate::export::write_pdf_to_writer(source, options, font, &mut writer)?;
-    writer
-        .flush()
-        .map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))?;
+    let mut bytes = Vec::new();
+    crate::export::write_pdf_to_writer(source, options, font, &mut bytes)?;
+    write_atomically(path, &bytes)?;
     Ok(path.to_path_buf())
+}
+
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), PdfExportError> {
+    replace_file(path, bytes).map_err(|_| PdfExportError::new(ErrorKind::WriteFailed))
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = std::fs::metadata(&target).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|found| found.is_dir() || found.permissions().readonly())
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let folder = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temporary = folder.join(format!(
+        ".nsh-pdf-export-{}-{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            if let Some(found) = &existing {
+                file.set_permissions(found.permissions())?;
+            }
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temporary, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    match written {
+        // why: the macOS App Sandbox grants the file picked in a save panel and nothing beside it.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            overwrite(&target, bytes, write_file)
+        }
+        other => other,
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn overwrite(
+    target: &Path,
+    bytes: &[u8],
+    write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let old = std::fs::read(target);
+    let written = write(target, bytes);
+    if written.is_err() {
+        match old {
+            Ok(old) => {
+                let _ = write(target, &old);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(target);
+            }
+            Err(_) => {}
+        }
+    }
+    written
 }
 
 #[cfg(test)]
@@ -306,6 +380,53 @@ mod tests {
         .expect_err("the write reports itself");
         assert_eq!(error.kind(), ErrorKind::WriteFailed);
         assert_eq!(error.code(), "ERR_PDF_EXPORT_WRITE_FAILED");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn empty_folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nsh-pdf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_folder_takes_no_new_files_is_written_directly() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = empty_folder("closed-folder");
+        let target = root.join("report.pdf");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let written = write_atomically(&target, b"new");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(written, Ok(()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_direct_write_that_fails_leaves_what_was_there() {
+        let root = empty_folder("direct-write");
+        let failing_once = || {
+            let calls = std::cell::Cell::new(0);
+            move |path: &Path, bytes: &[u8]| -> std::io::Result<()> {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    std::fs::write(path, &bytes[..2])?;
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                std::fs::write(path, bytes)
+            }
+        };
+        let old = root.join("old.pdf");
+        std::fs::write(&old, b"the old document").unwrap();
+        overwrite(&old, b"new", failing_once()).expect_err("the failure is reported");
+        assert_eq!(std::fs::read(&old).unwrap(), b"the old document");
+
+        let new = root.join("new.pdf");
+        overwrite(&new, b"new", failing_once()).expect_err("the failure is reported");
+        assert!(!new.exists(), "no half of a document stays");
         let _ = std::fs::remove_dir_all(&root);
     }
 

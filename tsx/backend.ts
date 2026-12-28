@@ -9,4 +9,6 @@ export interface Backend {
   printPdf(pdf: Uint8Array, options: PrintOptions): Promise<PrintJob>;
   listPrinters(): Promise<Printer[]>;
   cancel(): Promise<void>;
+  waitsForUser?(capability: Capability): boolean;
+  exportWithDialog?(source: PdfSource, options: ExportOptions, suggestedName: string): Promise<string>;
 }

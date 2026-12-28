@@ -1,5 +1,12 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "ios")]
+mod picker;
+#[cfg(target_os = "ios")]
+mod sheet;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod web;
+
 use crate::{
     backend::{Backend, BackendFuture, Capability, PrintJob, Printer},
     error::{ErrorKind, PdfExportError},
@@ -18,19 +25,24 @@ impl AppleBackend {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn not_supported<T>() -> BackendFuture<'static, Result<T, PdfExportError>> {
     Box::pin(async { Err(PdfExportError::new(ErrorKind::NotSupported)) })
 }
 
 impl Backend for AppleBackend {
     fn supports(&self, capability: Capability) -> bool {
+        let apple = cfg!(any(target_os = "ios", target_os = "macos"));
         match capability {
             Capability::CreatePdf | Capability::SaveToPath => true,
-            Capability::SaveDialog => cfg!(target_os = "macos"),
-            Capability::ConvertHtml => false,
-            Capability::Print => cfg!(target_os = "ios"),
-            Capability::ListPrinters => false,
+            Capability::SaveDialog | Capability::ConvertHtml | Capability::Print => apple,
+            Capability::ListPrinters => cfg!(target_os = "macos"),
         }
+    }
+
+    fn waits_for_user(&self, capability: Capability) -> bool {
+        capability == Capability::SaveDialog
+            || (cfg!(target_os = "ios") && capability == Capability::Print)
     }
 
     fn create_pdf(
@@ -75,12 +87,39 @@ impl Backend for AppleBackend {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    fn exports_with_dialog(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    fn export_with_dialog<'a>(
+        &'a self,
+        source: &'a PdfSource,
+        options: &'a ExportOptions,
+        suggested_name: &'a str,
+    ) -> BackendFuture<'a, Result<PathBuf, PdfExportError>> {
+        Box::pin(async move {
+            let font = options.font.as_deref().or(Some(FONT));
+            let bytes = build_pdf(source, options, font).await?;
+            picker::export(bytes, suggested_name).await
+        })
+    }
+
     fn convert_html(
         &self,
         _html: &str,
         _options: &HtmlOptions,
     ) -> BackendFuture<'_, Result<Vec<u8>, PdfExportError>> {
-        not_supported()
+        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        {
+            let page = super::html::prepare(_html, _options);
+            Box::pin(async move { web::convert(page?).await })
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+        {
+            not_supported()
+        }
     }
 
     fn print_pdf(
@@ -94,165 +133,44 @@ impl Backend for AppleBackend {
         }
         #[cfg(target_os = "ios")]
         {
+            if options.printer_name.is_some() {
+                return Box::pin(async { Err(PdfExportError::new(ErrorKind::InvalidArgument)) });
+            }
+            let job_name = options.job_name.clone();
+            let pdf = _pdf.to_vec();
+            Box::pin(sheet::print(pdf, job_name, copies))
+        }
+        #[cfg(target_os = "macos")]
+        {
             let printer = options.printer_name.clone();
             let job_name = options.job_name.clone();
             let pdf = _pdf.to_vec();
-            Box::pin(
-                async move { sheet::print(&pdf, printer.as_deref(), job_name.as_deref()).await },
-            )
+            Box::pin(super::cups::print_pdf(pdf, printer, job_name, copies))
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
         {
             not_supported()
         }
     }
 
     fn list_printers(&self) -> BackendFuture<'_, Result<Vec<Printer>, PdfExportError>> {
-        not_supported()
+        #[cfg(target_os = "macos")]
+        {
+            Box::pin(super::cups::list_printers())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            not_supported()
+        }
     }
 
     fn cancel(&self) -> BackendFuture<'_, Result<(), PdfExportError>> {
         #[cfg(target_os = "ios")]
         {
-            sheet::dismiss()
+            sheet::dismiss();
+            picker::cancel();
         }
-        #[cfg(not(target_os = "ios"))]
-        {
-            Box::pin(async { Ok(()) })
-        }
-    }
-}
-
-#[cfg(target_os = "ios")]
-mod sheet {
-    use super::*;
-    use block2::RcBlock;
-    use dispatch2::run_on_main;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2_foundation::{NSData, NSError, NSString};
-    use objc2_ui_kit::{UIPrintInfo, UIPrintInteractionController};
-    use std::ffi::c_void;
-    use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicI64, Ordering};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    const SHEET_WAIT: Duration = Duration::from_secs(300);
-
-    const DISMISS_WAIT: Duration = Duration::from_secs(5);
-
-    static JOB_IDS: AtomicI64 = AtomicI64::new(0);
-
-    enum Answer {
-        Printed,
-        Failed,
-        Cancelled,
-    }
-
-    enum Shown {
-        Sheet,
-        Refused,
-        NoPrinter,
-    }
-
-    pub(super) async fn print(
-        pdf: &[u8],
-        printer: Option<&str>,
-        job_name: Option<&str>,
-    ) -> Result<PrintJob, PdfExportError> {
-        if printer.is_some() {
-            return Err(PdfExportError::new(ErrorKind::InvalidArgument));
-        }
-        if pdf.is_empty() {
-            return Err(PdfExportError::new(ErrorKind::InvalidArgument));
-        }
-        let pdf = pdf.to_vec();
-        let job_name = job_name.map(str::to_owned);
-        let presenting =
-            tokio::task::spawn_blocking(move || present_and_wait(&pdf, job_name.as_deref()));
-        match tokio::time::timeout(SHEET_WAIT, presenting).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(PdfExportError::new(ErrorKind::Backend)),
-            Err(_) => Err(PdfExportError::new(ErrorKind::Timeout)),
-        }
-    }
-
-    fn present_and_wait(pdf: &[u8], job_name: Option<&str>) -> Result<PrintJob, PdfExportError> {
-        let (answers, answer) = mpsc::channel::<Answer>();
-        let shown = run_on_main(move |mtm| {
-            if !UIPrintInteractionController::isPrintingAvailable(mtm) {
-                return Shown::NoPrinter;
-            }
-            let sheet = UIPrintInteractionController::sharedPrintController(mtm);
-            let info = UIPrintInfo::printInfo(mtm);
-            if let Some(name) = job_name {
-                info.setJobName(&NSString::from_str(name));
-            }
-            sheet.setPrintInfo(Some(&info));
-            // SAFETY: the initializer copies the bytes, and every Objective-C
-            let item = unsafe {
-                let data = NSData::dataWithBytes_length(pdf.as_ptr().cast::<c_void>(), pdf.len());
-                Retained::cast_unchecked::<AnyObject>(data)
-            };
-            // SAFETY: a plain NSData is one of printingItem's documented kinds.
-            unsafe { sheet.setPrintingItem(Some(&item)) };
-            let completion: RcBlock<
-                dyn Fn(NonNull<UIPrintInteractionController>, Bool, *mut NSError),
-            > = RcBlock::new(
-                move |_sheet: NonNull<UIPrintInteractionController>,
-                      printed: Bool,
-                      error: *mut NSError| {
-                    let answer = if !error.is_null() {
-                        Answer::Failed
-                    } else if printed.as_bool() {
-                        Answer::Printed
-                    } else {
-                        Answer::Cancelled
-                    };
-                    let _ = answers.send(answer);
-                },
-            );
-            // SAFETY: UIKit copies the block at present time and holds that
-            let shown = unsafe {
-                sheet.presentAnimated_completionHandler(true, RcBlock::as_ptr(&completion))
-            };
-            if shown { Shown::Sheet } else { Shown::Refused }
-        });
-        match shown {
-            Shown::NoPrinter => Err(PdfExportError::new(ErrorKind::NoPrinter)),
-            Shown::Refused => Err(PdfExportError::new(ErrorKind::InProgress)),
-            Shown::Sheet => match answer.recv_timeout(SHEET_WAIT) {
-                Ok(Answer::Printed) => Ok(PrintJob {
-                    id: JOB_IDS.fetch_add(1, Ordering::Relaxed) + 1,
-                }),
-                Ok(Answer::Failed) => Err(PdfExportError::new(ErrorKind::PrintFailed)),
-                Ok(Answer::Cancelled) => Err(PdfExportError::new(ErrorKind::Cancelled)),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    Err(PdfExportError::new(ErrorKind::Timeout))
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(PdfExportError::new(ErrorKind::Backend))
-                }
-            },
-        }
-    }
-
-    fn dismiss_now() {
-        run_on_main(|mtm| {
-            UIPrintInteractionController::sharedPrintController(mtm).dismissAnimated(false);
-        });
-    }
-
-    pub(super) fn dismiss() -> BackendFuture<'static, Result<(), PdfExportError>> {
-        Box::pin(async {
-            let dismissed = tokio::task::spawn_blocking(dismiss_now);
-            match tokio::time::timeout(DISMISS_WAIT, dismissed).await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(_)) => Err(PdfExportError::new(ErrorKind::Backend)),
-                Err(_) => Err(PdfExportError::new(ErrorKind::Timeout)),
-            }
-        })
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -289,28 +207,45 @@ mod tests {
     }
 
     #[test]
-    fn supports_reports_the_v1_matrix() {
+    fn supports_reports_the_matrix() {
         let backend = AppleBackend::new();
         assert!(backend.supports(Capability::CreatePdf));
         assert!(backend.supports(Capability::SaveToPath));
+        let apple = cfg!(any(target_os = "ios", target_os = "macos"));
+        for capability in [
+            Capability::SaveDialog,
+            Capability::ConvertHtml,
+            Capability::Print,
+        ] {
+            assert_eq!(backend.supports(capability), apple);
+        }
         assert_eq!(
-            backend.supports(Capability::SaveDialog),
+            backend.supports(Capability::ListPrinters),
             cfg!(target_os = "macos")
         );
-        assert!(!backend.supports(Capability::ConvertHtml));
-        assert_eq!(backend.supports(Capability::Print), cfg!(target_os = "ios"));
-        assert!(!backend.supports(Capability::ListPrinters));
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn an_empty_document_is_never_sent_to_a_printer() {
+        let error = AppleBackend::new()
+            .print_pdf(b"", &PrintOptions::default())
+            .await
+            .expect_err("there is nothing to print");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
     #[test]
-    fn print_pdf_refuses_with_the_stable_code() {
-        let Err(error) =
-            block_on(AppleBackend::new().print_pdf(b"%PDF".as_slice(), &PrintOptions::default()))
-        else {
-            panic!("printing must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
+    fn system_calls_are_not_supported_off_apple() {
+        let backend = AppleBackend::new();
+        for error in [
+            block_on(backend.print_pdf(b"%PDF", &PrintOptions::default())).unwrap_err(),
+            block_on(backend.list_printers()).unwrap_err(),
+            block_on(backend.convert_html("<p>a</p>", &HtmlOptions::default())).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), ErrorKind::NotSupported);
+        }
     }
 
     #[test]
@@ -327,26 +262,6 @@ mod tests {
             assert!(matches!(error.kind(), ErrorKind::InvalidArgument));
             assert_eq!(error.code(), "ERR_PDF_EXPORT_INVALID_ARGUMENT");
         }
-    }
-
-    #[test]
-    fn list_printers_refuses_with_the_stable_code() {
-        let Err(error) = block_on(AppleBackend::new().list_printers()) else {
-            panic!("listing must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
-    }
-
-    #[test]
-    fn convert_html_refuses_with_the_stable_code() {
-        let Err(error) =
-            block_on(AppleBackend::new().convert_html("<p>Report</p>", &HtmlOptions::default()))
-        else {
-            panic!("conversion must refuse");
-        };
-        assert!(matches!(error.kind(), ErrorKind::NotSupported));
-        assert_eq!(error.code(), "ERR_PDF_EXPORT_NOT_SUPPORTED");
     }
 
     #[test]

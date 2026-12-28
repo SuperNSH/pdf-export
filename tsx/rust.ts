@@ -9,9 +9,21 @@ export function rustBackend(): Backend {
 
 class RustBackend implements Backend {
   private readonly native = new NativePdfExport();
+  exportWithDialog?: Backend["exportWithDialog"];
+
+  constructor() {
+    if (this.native.exportsWithDialog()) {
+      this.exportWithDialog = (source, options, suggestedName) =>
+        this.settle(() => this.native.exportWithDialog(source, toNativeOptions(options), suggestedName));
+    }
+  }
 
   supports(capability: Capability): boolean {
     return this.native.capabilities().includes(capability);
+  }
+
+  waitsForUser(capability: Capability): boolean {
+    return this.native.waitsForUser(capability);
   }
 
   createPdf(source: PdfSource, options: ExportOptions): Promise<Uint8Array> {

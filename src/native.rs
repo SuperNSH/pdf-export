@@ -78,6 +78,34 @@ impl NativePdfExport {
         })
     }
 
+    pub fn waits_for_user(this: Instance<Self>, capability: String) -> bool {
+        this.with(|native| {
+            Capability::ALL
+                .iter()
+                .any(|known| known.name() == capability && native.backend.waits_for_user(*known))
+        })
+    }
+
+    pub fn exports_with_dialog(this: Instance<Self>) -> bool {
+        this.with(|native| native.backend.exports_with_dialog())
+    }
+
+    pub async fn export_with_dialog(
+        this: Instance<Self>,
+        source: NativePdfSource,
+        options: Option<NativeExportOptions>,
+        suggested_name: String,
+    ) -> Result<String, JsError> {
+        let backend = this.with(|native| native.backend);
+        let source = to_source(source)?;
+        let options = to_export_options(options.unwrap_or_default())?;
+        backend
+            .export_with_dialog(&source, &options, &suggested_name)
+            .await
+            .map(|saved| saved.to_string_lossy().into_owned())
+            .map_err(into_js)
+    }
+
     pub async fn create_pdf(
         this: Instance<Self>,
         source: NativePdfSource,
@@ -177,7 +205,12 @@ impl Default for NativePdfExport {
 }
 
 fn into_js(error: PdfExportError) -> JsError {
-    JsError::Error(format!("{}: {}", error.code(), error.kind().message())).with_code(error.code())
+    let thrown = JsError::Error(format!("{}: {}", error.code(), error.kind().message()))
+        .with_code(error.code());
+    match error.status() {
+        Some(status) => thrown.with("status", status),
+        None => thrown,
+    }
 }
 
 fn invalid(message: &str) -> JsError {
@@ -382,6 +415,23 @@ mod tests {
             message,
             "ERR_PDF_EXPORT_BACKEND: The platform's PDF export service failed."
         );
+    }
+
+    #[test]
+    fn a_platform_status_travels_with_the_rejection() {
+        let JsError::Fields(fields) =
+            into_js(PdfExportError::with_status(ErrorKind::PrintFailed, 1801))
+        else {
+            panic!("a coded rejection is an Error with fields");
+        };
+        assert_eq!(
+            fields.field("status").and_then(JsonValue::as_i64),
+            Some(1801)
+        );
+        let JsError::Fields(fields) = into_js(PdfExportError::new(ErrorKind::PrintFailed)) else {
+            panic!("a coded rejection is an Error with fields");
+        };
+        assert_eq!(fields.field("status"), None);
     }
 
     #[test]

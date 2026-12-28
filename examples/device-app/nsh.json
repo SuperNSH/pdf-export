@@ -1,0 +1,11 @@
+{
+  "name": "nsh-pdf-export device",
+  "id": "dev.supernsh.pdfexport.device",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-pdf-export": { "path": "../.." }
+  }
+}

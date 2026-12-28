@@ -8,7 +8,7 @@ repository = "https://github.com/SuperNSH/pdf-export"
 authors = ["hmziqrs"]
 readme = "README.md"
 keywords = ["nshm", "nsh", "pdf", "export", "printing"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**", "/assets/**"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**", "/assets/**", "/android/**"]
 
 [workspace]
 exclude = ["examples"]
@@ -20,31 +20,86 @@ path = "src/lib.rs"
 
 [dependencies]
 base64 = "0.22.1"
+harfrust = "0.16.2"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 nsh-core = "0.11.1"
+read-fonts = "0.47.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", default-features = false, features = ["sync", "time", "macros"] }
-
-[target.'cfg(any(target_vendor = "apple", target_os = "android", target_os = "windows", target_os = "linux"))'.dependencies]
-tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "macros"] }
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.14.0"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError", "NSString"] }
-objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "UIPrintInfo", "UIPrintInteractionController"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSRange", "NSString", "NSURL"] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 
+[target.'cfg(target_os = "ios")'.dependencies]
+nsh-platform-ios = { version = "0.11.1", default-features = false }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "UIDevice", "UIDocumentPickerViewController", "UIGraphics",
+    "UIPrintFormatter", "UIPrintInfo", "UIPrintInteractionController", "UIPrintPageRenderer",
+    "UIResponder", "UIView", "UIViewController", "UIWindow",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "NSGraphics", "NSPrintInfo", "NSPrintOperation", "NSResponder",
+    "NSView", "NSWindow",
+] }
+
+[package.metadata.nsh.macos.entitlements]
+"com.apple.security.print" = true
+
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.22.4"
+nsh-platform-android = { version = "0.11.1", default-features = false }
 ndk-context = "0.1.1"
-libc = "0.2.191"
+
+[package.metadata.nsh.android]
+libraries = ["android/nsh-pdf-export.jar"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = [
+    "Data_Pdf", "Foundation", "Graphics_Imaging", "Storage_Streams", "Win32_Foundation",
+    "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_Xps", "Win32_System_Com",
+    "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.106"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { version = "=0.3.106", features = [
+    "Blob", "BlobPropertyBag", "Document", "Element", "HtmlAnchorElement", "HtmlElement",
+    "HtmlIFrameElement", "Node", "Url", "Window",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-printpdf = { version = "0.12.8", default-features = false }
+fontique = { version = "0.14.0", default-features = false, features = ["system"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11" }
+libloading = "0.8"
+fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [dev-dependencies]
+lopdf = { version = "0.48.0", default-features = false }
 serde_json = "1.0.145"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging",
+] }
+
+[[test]]
+name = "html_linux"
+harness = false
+
+[profile.dev.package."*"]
+opt-level = 2

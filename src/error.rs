@@ -11,6 +11,7 @@ pub enum ErrorKind {
     InProgress,
     FontNotFound,
     FontInvalid,
+    GlyphMissing,
     WriteFailed,
     NoPrinter,
     PrintFailed,
@@ -61,6 +62,7 @@ impl ErrorKind {
             ErrorKind::InProgress => "ERR_PDF_EXPORT_IN_PROGRESS",
             ErrorKind::FontNotFound => "ERR_PDF_EXPORT_FONT_NOT_FOUND",
             ErrorKind::FontInvalid => "ERR_PDF_EXPORT_FONT_INVALID",
+            ErrorKind::GlyphMissing => "ERR_PDF_EXPORT_GLYPH_MISSING",
             ErrorKind::WriteFailed => "ERR_PDF_EXPORT_WRITE_FAILED",
             ErrorKind::NoPrinter => "ERR_PDF_EXPORT_NO_PRINTER",
             ErrorKind::PrintFailed => "ERR_PDF_EXPORT_PRINT_FAILED",
@@ -80,6 +82,7 @@ impl ErrorKind {
             }
             ErrorKind::FontNotFound => "The requested font is not available.",
             ErrorKind::FontInvalid => "The font bytes could not be read.",
+            ErrorKind::GlyphMissing => "No available font can draw some of the text.",
             ErrorKind::WriteFailed => "The file could not be written.",
             ErrorKind::NoPrinter => "No printer is available.",
             ErrorKind::PrintFailed => "The print job failed.",
@@ -140,6 +143,11 @@ mod tests {
                 ErrorKind::FontInvalid,
                 "ERR_PDF_EXPORT_FONT_INVALID",
                 "The font bytes could not be read.",
+            ),
+            (
+                ErrorKind::GlyphMissing,
+                "ERR_PDF_EXPORT_GLYPH_MISSING",
+                "No available font can draw some of the text.",
             ),
             (
                 ErrorKind::WriteFailed,
