@@ -45,20 +45,25 @@ test("create_pdf_with_app_font_passes_it_to_the_backend", async () => {
   expect(call.options.font).toBe(font);
 });
 
-test("web_print_is_not_available", async () => {
+test("web_print_is_a_waited_user_dialog_without_printer_listing", async () => {
   const backend = memoryBackend({
-    capabilities: ["createPdf", "saveToPath"],
-    printPdf: [{ error: "ERR_PDF_EXPORT_NOT_AVAILABLE" }],
+    capabilities: ["createPdf", "saveToPath", "saveDialog", "print"],
+    printPdf: [{ id: "web-1" }],
     listPrinters: [{ error: "ERR_PDF_EXPORT_NOT_AVAILABLE" }],
+    convertHtml: [{ error: "ERR_PDF_EXPORT_NOT_AVAILABLE" }],
   });
   const pdf = new PdfExport(backend);
   expect(pdf.supports("createPdf")).toBe(true);
-  expect(pdf.supports("print")).toBe(false);
+  expect(pdf.supports("saveToPath")).toBe(true);
+  expect(pdf.supports("saveDialog")).toBe(true);
+  expect(pdf.supports("print")).toBe(true);
   expect(pdf.supports("listPrinters")).toBe(false);
-  await expect(pdf.printPdf(new Uint8Array([0x25, 0x50]), {})).rejects.toMatchObject({
+  expect(pdf.supports("convertHtml")).toBe(false);
+  await expect(pdf.printPdf(new Uint8Array([0x25, 0x50]), {})).resolves.toEqual({ id: "web-1" });
+  await expect(pdf.listPrinters()).rejects.toMatchObject({
     code: "ERR_PDF_EXPORT_NOT_AVAILABLE",
   });
-  await expect(pdf.listPrinters()).rejects.toMatchObject({
+  await expect(pdf.convertHtml("<p>Hello</p>", {})).rejects.toMatchObject({
     code: "ERR_PDF_EXPORT_NOT_AVAILABLE",
   });
 });
@@ -87,7 +92,7 @@ test("macos_print_is_not_supported_in_v1", async () => {
   });
 });
 
-test("convert_html_is_not_supported_in_v1", async () => {
+test("convert_html_is_refused_without_a_converter", async () => {
   const native = new PdfExport(
     memoryBackend({ convertHtml: [{ error: "ERR_PDF_EXPORT_NOT_SUPPORTED" }] }),
   );

@@ -1,6 +1,6 @@
 ---
 title: Creating & Saving
-summary: Build pages of text, choose a size and font, and write the file.
+summary: Build pages of text, choose a size and font, and write the file or download it.
 ---
 
 ## The source
@@ -17,7 +17,7 @@ Text is set at 12 pt with 15 mm margins. The default page size is A4.
 | `title` | Document title. Defaults to the source title |
 | `font` | TTF or OTF bytes |
 
-The built-in font is Roboto Medium. It has Latin, Greek and Cyrillic letters, but no Arabic, Chinese or Devanagari. Pass your own `font` for those.
+The built-in font is Roboto Medium. It has Latin, Greek and Cyrillic letters, but no Arabic, Chinese or Devanagari. Pass your own `font` for those. Native platforms can also draw characters from system fonts; the web has no system-font fallback, so characters outside the supplied font fail with `ERR_PDF_EXPORT_GLYPH_MISSING`.
 
 ## Bytes or a path
 
@@ -63,21 +63,23 @@ pub async fn export_report(path: &Path) -> Result<usize, PdfExportError> {
 }
 ```
 
-`savePdf` creates missing parent folders and replaces an existing file. It writes straight to the file, so a failed write can leave a partial one. Pass an absolute path your app can write to.
+On native platforms `savePdf` creates missing parent folders, writes to a temporary file beside the target and replaces the existing file when it succeeds. A failed write keeps the file that was there. Pass a path your app can write to.
+
+On the web `savePdf` triggers a browser download. Only the path's file name is used; directories are ignored and the returned value is that file name. The browser chooses where the file goes, so a blocked or failed download is not reported, and the whole PDF is generated in the wasm module on the main thread.
 
 ## Save dialog
 
-`savePdfWithDialog` asks where to save, then writes. Dismissing the dialog fails with `ERR_PDF_EXPORT_CANCELLED`. The suggested name defaults to `document.pdf` in TSX. On iOS and Android there is no dialog, so use `savePdf` with a path.
+`savePdfWithDialog` asks where to save, then writes. Dismissing the dialog fails with `ERR_PDF_EXPORT_CANCELLED`. The suggested name defaults to `document.pdf` in TSX.
+
+- On macOS, Windows and Linux it opens the system save dialog.
+- On iOS it opens the document picker; on Android it opens the system picker and returns a `content:` address.
+- On the web, Chromium in a secure context with a user gesture opens `showSaveFilePicker` after generating the PDF, and the result is the chosen file name. If the picker is unavailable or fails for another reason, it falls back to downloading the suggested name. Firefox, Safari and iOS use the download fallback. Dismissing the picker fails with `ERR_PDF_EXPORT_CANCELLED`.
 
 ## Cancel and timeout
 
-Each operation is limited to 30 seconds by default. [Printing](/pdf-export/latest/docs/guides/printing/) has fixed caps too. `cancel` ends the pending call with `ERR_PDF_EXPORT_CANCELLED`. With nothing running, it fails with `ERR_PDF_EXPORT_IN_PROGRESS`.
+Ordinary operations are limited to 30 seconds by default. `withTimeoutMs` (Rust: `with_timeout`) changes that bound. Save dialogs and web printing wait for the user instead, up to one hour. `cancel` ends the pending call with `ERR_PDF_EXPORT_CANCELLED`. With nothing running, it fails with `ERR_PDF_EXPORT_IN_PROGRESS`.
 
-The limit includes the time a save dialog is open. Raise it if people may take longer to pick a folder.
-
-A cancel or timeout ends your call. It does not stop a file write or a print job that has already started. On iOS it also dismisses the print sheet.
-
-In TSX, `savePdfWithDialog` still writes the file if a path is picked after the call was cancelled or timed out.
+A cancel or timeout ends your call. It does not stop a file write or print job that has already started. On iOS it also dismisses the print sheet. On the web it does not close a print or save dialog the browser already opened; a file chosen after the call was cancelled is not written.
 
 ## Errors
 
@@ -91,6 +93,7 @@ In TSX, `savePdfWithDialog` still writes the file if a path is picked after the 
 | `ERR_PDF_EXPORT_IN_PROGRESS` | Another operation is running |
 | `ERR_PDF_EXPORT_FONT_NOT_FOUND` | The backend had no font |
 | `ERR_PDF_EXPORT_FONT_INVALID` | The font bytes could not be read |
+| `ERR_PDF_EXPORT_GLYPH_MISSING` | No available font can draw some of the text |
 | `ERR_PDF_EXPORT_WRITE_FAILED` | The file could not be written |
 | `ERR_PDF_EXPORT_NO_PRINTER` | No printer is available |
 | `ERR_PDF_EXPORT_PRINT_FAILED` | The print job failed |

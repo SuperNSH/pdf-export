@@ -4,12 +4,16 @@ Creating PDFs from app content, and printing where the platform allows.
 
 ## Options
 
-- printpdf: pure Rust PDF creation
-- UIPrintInteraction: Apple printing, native
+- krilla + harfrust: pure Rust PDF creation and text shaping, including wasm32
+- Platform web views: HTML to PDF on native targets
+- Platform print services: iOS, macOS, Linux, Windows and Android
+- Browser APIs: download, save picker and print dialog on the web
 
 ## Recommended path
 
-printpdf for creating files. Native printing on Apple.
+Use the shared layout engine for PDF creation on every target, platform print services
+on native platforms, and best-effort browser APIs on the web. `docs/decisions.md`
+records the choices and their trade-offs.
 
 ## Edge cases to design for
 
@@ -19,4 +23,6 @@ printpdf for creating files. Native printing on Apple.
 
 ## Research status
 
-Research done 2026-11-09 by web search. Versions and licences are unverified until checked on the registry before pinning. Full catalogue: the research notes for the SuperNSH library set.
+Research done 2026-11-09 by web search and refreshed for the web platform in December
+2026. `printpdf` was the initial candidate and was replaced by the current engine before
+0.6.0; versions and licences are recorded in `docs/decisions.md`.

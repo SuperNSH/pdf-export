@@ -53,3 +53,27 @@ test("a_host_rejection_keeps_the_platform_status", () => {
   expect(error.code).toBe("ERR_PDF_EXPORT_PRINT_FAILED");
   expect((error as { status?: number }).status).toBe(1801);
 });
+
+test("save_pdf_with_dialog_uses_the_backend_dialog_export", async () => {
+  let used = 0;
+  const backend: Backend = {
+    ...memoryBackend(),
+    exportWithDialog: async (_source, _options, suggestedName) => {
+      used += 1;
+      return `picked/${suggestedName}`;
+    },
+  };
+  const pdf = new PdfExport(backend);
+  expect(await pdf.savePdfWithDialog(source, {}, "a.pdf")).toBe("picked/a.pdf");
+  expect(used).toBe(1);
+});
+
+test("print_waits_for_the_user_when_the_backend_says_so", async () => {
+  const backend: Backend = {
+    ...memoryBackend({ delayMs: 120 }),
+    waitsForUser: (capability) => capability === "print",
+  };
+  const pdf = new PdfExport(backend).withTimeoutMs(50);
+  const job = await pdf.printPdf(new Uint8Array([0x25, 0x50]), {});
+  expect(job.id).toBe("memory-1");
+});

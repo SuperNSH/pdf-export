@@ -42,7 +42,7 @@ export.list_printers().await
 export.cancel().await
 ```
 
-`Capability` in TSX is `createPdf`, `saveToPath`, `saveDialog`, `convertHtml`, `print` or `listPrinters`. Rust variants use the same names in PascalCase, such as `CreatePdf`.
+`Capability` in TSX is `createPdf`, `saveToPath`, `saveDialog`, `convertHtml`, `print` or `listPrinters`. Rust variants use the same names in PascalCase, such as `CreatePdf`. On the web, `savePdf` returns the downloaded file name, `savePdfWithDialog` uses the Chromium save picker or a named download, `printPdf` opens the browser print dialog, and `convertHtml` and `listPrinters` reject with `ERR_PDF_EXPORT_NOT_AVAILABLE`.
 
 ## Testing
 
