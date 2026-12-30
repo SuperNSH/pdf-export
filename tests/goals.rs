@@ -104,7 +104,7 @@ fn create_pdf_with_invalid_app_font_is_font_invalid() {
 }
 
 #[test]
-fn save_pdf_streams_the_document_to_the_file() {
+fn save_pdf_writes_the_document_to_the_file() {
     let export = PdfExport::with_default_backend();
     let source = document(pages(200, 40));
     let root = std::env::temp_dir().join("nsh-pdf-export-stream-save");
@@ -127,16 +127,38 @@ fn save_pdf_streams_the_document_to_the_file() {
 }
 
 #[test]
-fn web_print_is_not_available() {
+fn web_print_is_a_waited_user_dialog_without_printer_listing() {
+    use nsh_pdf_export::Capability;
     let backend = WebBackend::new();
+    let wasm = cfg!(target_arch = "wasm32");
+    assert_eq!(backend.supports(Capability::Print), wasm);
+    assert!(!backend.supports(Capability::ListPrinters));
+    assert!(!backend.supports(Capability::ConvertHtml));
+    assert!(backend.waits_for_user(Capability::Print));
+    assert!(backend.waits_for_user(Capability::SaveDialog));
     run(async {
-        assert!(!backend.supports(nsh_pdf_export::Capability::Print));
-        assert!(!backend.supports(nsh_pdf_export::Capability::ListPrinters));
-        let print = backend
-            .print_pdf(b"%PDF-1.7", &PrintOptions::default())
+        let copies = backend
+            .print_pdf(
+                b"%PDF-1.7",
+                &PrintOptions {
+                    copies: Some(2),
+                    ..PrintOptions::default()
+                },
+            )
             .await
             .unwrap_err();
-        assert_eq!(print.kind(), nsh_pdf_export::ErrorKind::NotAvailable);
+        assert_eq!(copies.kind(), nsh_pdf_export::ErrorKind::InvalidArgument);
+        let named = backend
+            .print_pdf(
+                b"%PDF-1.7",
+                &PrintOptions {
+                    printer_name: Some("Office".to_owned()),
+                    ..PrintOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(named.kind(), nsh_pdf_export::ErrorKind::InvalidArgument);
         let printers = backend.list_printers().await.unwrap_err();
         assert_eq!(printers.kind(), nsh_pdf_export::ErrorKind::NotAvailable);
     });
@@ -189,7 +211,7 @@ fn html_options_are_checked_before_converting() {
 }
 
 #[test]
-fn convert_html_is_refused_where_there_is_no_converter() {
+fn convert_html_is_refused_without_a_converter() {
     run(async {
         let android = AndroidBackend::new()
             .convert_html("<p>Hello</p>", &HtmlOptions::default())

@@ -33,6 +33,6 @@ function App() {
 mount(App);
 ```
 
-On iOS and Android this shows `ERR_PDF_EXPORT_NOT_SUPPORTED`, and on the web `ERR_PDF_EXPORT_NOT_AVAILABLE`.
+The save dialog opens on macOS, Windows, Linux, iOS and Android. On the web it opens Chromium's save picker when available and otherwise downloads `notes.pdf`.
 
 The full demo is in [examples/demo](https://github.com/SuperNSH/pdf-export/blob/master/examples/demo/App.tsx), and a Rust app is in [examples/rust-app](https://github.com/SuperNSH/pdf-export/blob/master/examples/rust-app/src/lib.rs).

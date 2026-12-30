@@ -1,11 +1,11 @@
 ---
 title: Overview & Installation
-summary: Create text PDFs, save them, and print on iOS, Windows and Linux from Native Shell Rust and TSX apps.
+summary: Create text PDFs, save them, and print on native platforms and the web from Native Shell Rust and TSX apps.
 ---
 
 ## Why nsh-pdf-export
 
-`nsh-pdf-export` builds a PDF from pages of text in your app. You can keep the bytes, save them to a path or through a save dialog, and print on some platforms.
+`nsh-pdf-export` builds a PDF from pages of text in your app. You can keep the bytes, save them to a path on native platforms or download them in the browser, and print where the platform allows.
 
 - **Rust crate (`nsh-pdf-export`)**: `PdfExport`, plus `FakeBackend` for tests.
 - **TSX package (`nsh-pdf-export`)**: the same operations, running on the Rust crate, plus `memoryBackend` for tests.
@@ -22,11 +22,11 @@ For Rust only:
 cargo add nsh-pdf-export
 ```
 
-The NSH version it needs is set in [nsh.json](https://github.com/SuperNSH/pdf-export/blob/master/nsh.json). The Linux build links against the CUPS library, so it needs the CUPS development package.
+The NSH version it needs is set in [nsh.json](https://github.com/SuperNSH/pdf-export/blob/master/nsh.json). The Linux build links against the CUPS library, so it needs the CUPS development package; HTML conversion there needs WebKitGTK 6.
 
 ## Quick start
 
-This opens a save dialog, which exists on macOS, Windows and Linux.
+This opens a save dialog on macOS, Windows, Linux, iOS and Android. On the web it opens Chromium's save picker when available and otherwise downloads the named file.
 
 ```tsx
 import { PdfExport, PdfExportError, type PdfSource } from "nsh-pdf-export";
@@ -72,22 +72,25 @@ In Rust, build the exporter with `PdfExport::with_default_backend()`.
 
 ## Platform support
 
-| Platform | Create and save to a path | Save dialog | Print | List printers |
-| --- | --- | --- | --- | --- |
-| macOS | Yes | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| iOS | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Windows | Yes | Yes | Yes | Yes |
-| Linux | Yes | Yes | Yes | Yes |
-| Android | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Web | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
+| Platform | Create and save | Save dialog | Print | List printers | Convert HTML |
+| --- | --- | --- | --- | --- | --- |
+| macOS | Yes | Yes | Yes | Yes | Yes |
+| iOS | Yes | Yes | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | Yes |
+| Windows | Yes | Yes | Yes | Yes | Yes |
+| Linux | Yes | Yes | Yes | Yes | Yes with WebKitGTK 6, otherwise `ERR_PDF_EXPORT_NOT_AVAILABLE` |
+| Android | Yes | Yes (system picker) | Yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | Yes |
+| Web | Yes: creates in wasm and downloads the named file | Chromium save picker when available, otherwise named download | Best effort through the browser's PDF viewer; one copy and no printer name | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
 
-CI has no printer and no phone. Native printing is compile-checked only, and no save or print dialog has been shown on a runner.
+CI has no printer and no phone. Native printing is compile-checked and exercised against local print queues on desktop runners; no physical printout exists. The browser CI test does not open the print dialog or the save picker.
 
 ## Limits
 
 - Text only. There is no layout for images, tables or styles.
-- `convertHtml` is not implemented. It fails with `ERR_PDF_EXPORT_NOT_SUPPORTED` on every native platform.
-- Lines are not wrapped and pages do not overflow. A long line or too many lines run off the page.
+- On the web there is no system-font fallback: text uses your `font` or the bundled font, and missing glyphs fail with `ERR_PDF_EXPORT_GLYPH_MISSING`.
+- `convertHtml` returns `ERR_PDF_EXPORT_NOT_AVAILABLE` on the web; a browser cannot turn HTML into PDF bytes.
+- `savePdf` returns the chosen path on native platforms and the downloaded file name on the web.
+- `printPdf` uses the platform print services on native platforms and the browser's PDF viewer on the web. On the web a print job means the dialog was requested, not that a page printed.
+- Lines wrap and continue onto new pages.
 - One operation at a time per instance.
 
 ## Next

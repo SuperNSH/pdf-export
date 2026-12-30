@@ -14,7 +14,8 @@
     "iOS",
     "Android",
     "Windows",
-    "Linux"
+    "Linux",
+    "Web"
   ],
   "features": [
     {
@@ -23,11 +24,11 @@
     },
     {
       "title": "Save by path or dialog",
-      "body": "savePdf writes to a path you name, and savePdfWithDialog asks the user on macOS, Windows and Linux."
+      "body": "savePdf writes to a path on native platforms and downloads the named file in a browser; savePdfWithDialog opens the platform save dialog on macOS, Windows, Linux, iOS and Android, and opens Chromium's save picker or downloads the file on the web."
     },
     {
-      "title": "Printing on three platforms",
-      "body": "printPdf works on iOS, Windows and Linux, and fails with a stable code elsewhere."
+      "title": "Printing",
+      "body": "printPdf prints on iOS, macOS, Windows and Linux, and opens the browser's print dialog on the web where the built-in PDF viewer allows it."
     },
     {
       "title": "Test doubles included",

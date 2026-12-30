@@ -75,8 +75,9 @@ js-sys = "=0.3.106"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 web-sys = { version = "=0.3.106", features = [
-    "Blob", "BlobPropertyBag", "Document", "Element", "HtmlAnchorElement", "HtmlElement",
-    "HtmlIFrameElement", "Node", "Url", "Window",
+    "Blob", "BlobPropertyBag", "Document", "Element", "FileSystemFileHandle", "FileSystemHandle",
+    "FileSystemWritableFileStream", "HtmlAnchorElement", "HtmlElement", "HtmlIFrameElement", "Node",
+    "Url", "Window", "WritableStream",
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

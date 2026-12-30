@@ -4,12 +4,12 @@ Creating PDFs from app content, and printing where the platform allows, for [Nat
 
 What it does:
 
-- Builds a real PDF from the app's own content. v1 takes pages of text; [`printpdf`](https://crates.io/crates/printpdf) renders them, so creation works on every native target; the web backend reports `ERR_PDF_EXPORT_NOT_AVAILABLE` until printpdf supports NSH's wasm getrandom ABI.
-- Saves the PDF to a path the app names, or through the desktop save dialog.
-- Prints where the platform allows — iOS, Windows, Linux — and refuses with a stable code where it does not.
+- Builds a real PDF from the app's own content. v1 takes pages of text; the crate's own layout engine (`krilla` and `harfrust` with `read-fonts`) renders them, so creation works on native targets and in the browser's WebAssembly module.
+- Saves the PDF to a path the app names on native platforms, downloads the named file in the browser, or asks the user where to save it (the platform dialog on macOS, Windows, Linux, iOS and Android, or Chromium's save picker on the web with a named download fallback).
+- Prints where the platform allows — iOS, macOS, Windows, Linux and Android — and opens the browser's print dialog on the web where the browser's PDF viewer allows it. Elsewhere it refuses with a stable code.
 - Runs one operation at a time per instance. Every call resolves exactly once: a result, a coded failure, or a cancel. Nothing hangs.
 
-`docs/goals.md` states the goals, the acceptance criteria, the twelve error kinds and the twenty-six named edge cases. `docs/decisions.md` says why each choice was made, and `docs/parity.md` says what each API does on each platform and names the test that covers it.
+`docs/goals.md` states the goals, the acceptance criteria, the error kinds and the named edge cases. `docs/decisions.md` says why each choice was made, and `docs/parity.md` says what each API does on each platform and names the test that covers it.
 
 ## Install
 
@@ -19,13 +19,13 @@ In the app's directory:
 nsh add nsh-pdf-export
 ```
 
-Needs NSH 0.11.1 or later.
+Needs NSH 0.11.1 or later. Web apps build the crate into their web runtime with NSH's wasm toolchain; no npm packages are involved.
 
 The TSX imports are `nsh-pdf-export`, `nsh-pdf-export/rust` and `nsh-pdf-export/memory`.
 
 ## Try the demo
 
-The demo in `examples/demo` creates a PDF from two pages of text, then saves it through the platform's dialog. Open it on the web at https://supernsh.github.io/pdf-export/ (creation and saving report `ERR_PDF_EXPORT_NOT_AVAILABLE` there), or download a build of the latest `master`:
+The demo in `examples/demo` creates a PDF from two pages of text, then saves it through the platform's dialog; on the web it creates the PDF and downloads it (or opens Chromium's save picker). Open it on the web at https://supernsh.github.io/pdf-export/, or download a build of the latest `master`:
 
 | Platform | Download |
 |---|---|
@@ -41,6 +41,7 @@ The demo in `examples/demo` creates a PDF from two pages of text, then saves it 
 
 - **macOS:** the app is signed ad hoc, not notarized, and needs macOS 14 or later. macOS quarantines what a browser downloads, so clear that before opening it: `xattr -dr com.apple.quarantine <the unzipped .app>`.
 - **iOS simulator:** an arm64 simulator build, so it needs Xcode with an iOS simulator runtime on an Apple silicon Mac. Unzip it and install it on a booted simulator with `xcrun simctl install booted <the unzipped .app>`, or drag the `.app` onto the simulator window.
+- **Web:** unzip the site and serve it over HTTPS or localhost (the save picker requires a secure context; ordinary downloads work on any origin).
 
 ## Install and use it in Rust
 
@@ -91,7 +92,7 @@ function App() {
   const saveNotes = () => {
     const source: PdfSource = { kind: "text", title: "Notes", pages: [{ lines: ["Hello PDF"] }] };
     pdf.savePdf(source, undefined, "notes.pdf").then(
-      (path) => console.log(path),
+      (saved) => console.log(saved),
       (error: unknown) =>
         console.log(error instanceof PdfExportError ? error.code : "unknown error"),
     );
@@ -106,16 +107,18 @@ function App() {
 mount(App);
 ```
 
-Every rejection settles as a `PdfExportError` with a `code` such as `ERR_PDF_EXPORT_CANCELLED` and the same message the Rust side prints; `asPdfExportError(error)` maps anything a host throws onto the same twelve codes. `memoryBackend()` from `nsh-pdf-export/memory` scripts results for tests, and `rustBackend()` from `nsh-pdf-export/rust` is the native backend `new PdfExport()` uses.
+On native targets `savePdf` returns the path written. On the web it triggers a browser download named after the path's file name and returns that file name; directories are ignored.
 
-`examples/demo` is a complete app: it creates a PDF and saves it. `examples/tsx-app` holds the TSX example and the `nsh test` suite, and `examples/rust-app` holds the Rust example and its headless test.
+Every rejection settles as a `PdfExportError` with a `code` such as `ERR_PDF_EXPORT_CANCELLED` and the same message the Rust side prints; `asPdfExportError(error)` maps anything a host throws onto the same codes. `memoryBackend()` from `nsh-pdf-export/memory` scripts results for tests, and `rustBackend()` from `nsh-pdf-export/rust` is the backend `new PdfExport()` uses.
+
+`examples/demo` is a complete app: it creates a PDF and saves it. `examples/tsx-app` holds the TSX example and the `nsh test` suite, including web checks in `tests/web.test.tsx`, and `examples/rust-app` holds the Rust example and its headless test.
 
 ## Layout
 
-- `src/`: the Rust crate and native module — the error kinds, options, the printpdf engine, the `Backend` trait with one bridge per platform and `FakeBackend`, and the `nsh-pdf-export/native` module.
+- `src/`: the Rust crate and native module — the error kinds, options, the layout and PDF engine under `src/layout`, the `Backend` trait with one bridge per platform (including `src/platform/web.rs` and its wasm browser bindings), and `FakeBackend`, plus the `nsh-pdf-export/native` module.
 - `tsx/`: the TypeScript module — the same API over the native module, with `memoryBackend` and `rustBackend`.
 - `tests/`: Rust integration tests.
-- `examples/demo/`: the NSH demo app packaged for all nine targets.
+- `examples/demo/`: the NSH demo app packaged for all platforms.
 - `examples/tsx-app/`: the TSX example and test suite.
 - `examples/rust-app/`: the Rust example and headless test.
 - `assets/`: the vendored font the engine embeds when the app supplies none; the tests render with it too.
@@ -123,28 +126,29 @@ Every rejection settles as a `PdfExportError` with a `code` such as `ERR_PDF_EXP
 
 ## Platforms
 
-What each capability does on each platform in v1:
+What each capability does on each platform in v0.6:
 
 | Platform | createPdf, saveToPath | saveDialog | print | listPrinters | convertHtml |
 |---|---|---|---|---|---|
-| iOS | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | yes (`UIPrintInteractionController`) | `ERR_PDF_EXPORT_NOT_SUPPORTED` in v1 — no printer query without presenting the picker | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| macOS | yes | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` in v1 | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Windows | yes | yes | yes (winspool RAW passthrough) | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Linux | yes | yes | yes (CUPS) | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Android | yes | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` in v1 | `ERR_PDF_EXPORT_NOT_SUPPORTED` | `ERR_PDF_EXPORT_NOT_SUPPORTED` |
-| Web | `ERR_PDF_EXPORT_NOT_AVAILABLE`; printpdf does not support NSH's wasm getrandom ABI yet | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
+| iOS | yes | yes (document picker) | yes (`UIPrintInteractionController`) | `ERR_PDF_EXPORT_NOT_SUPPORTED` | yes (WKWebView) |
+| macOS | yes | yes | yes (CUPS) | yes | yes (WKWebView) |
+| Windows | yes | yes | yes (spooler, rendered pages) | yes | yes (WebView2) |
+| Linux | yes | yes | yes (CUPS) | yes | yes when WebKitGTK 6 is installed, otherwise `ERR_PDF_EXPORT_NOT_AVAILABLE` |
+| Android | yes | yes (system picker, `content:` URI) | yes (`PrintManager`) | `ERR_PDF_EXPORT_NOT_SUPPORTED` | yes (Android WebView) |
+| Web | yes: creates in wasm and downloads the named file | Chromium save picker when secure context and user gesture allow, otherwise named download | best effort: browser print dialog from the PDF viewer (one copy, no printer name) | `ERR_PDF_EXPORT_NOT_AVAILABLE` | `ERR_PDF_EXPORT_NOT_AVAILABLE` |
 
-Printing takes PDF bytes and a `PrintOptions` (`printerName`, `jobName`, `copies` 1..=999); `listPrinters()` works on Windows and Linux only. On a target no bridge knows, creation still works and platform-only capabilities resolve `ERR_PDF_EXPORT_NOT_AVAILABLE`.
+Printing takes PDF bytes and a `PrintOptions` (`printerName`, `jobName`, `copies` 1..=999). `listPrinters()` works on macOS, Windows and Linux. On Android and iOS it resolves `ERR_PDF_EXPORT_NOT_SUPPORTED`; on the web it resolves `ERR_PDF_EXPORT_NOT_AVAILABLE`. On a target no bridge knows, creation still works and platform-only capabilities resolve `ERR_PDF_EXPORT_NOT_AVAILABLE`.
 
 Limits:
 
-- **v1 is text-only.** `PdfSource` carries `kind: "text"`. `convertHtml` resolves `ERR_PDF_EXPORT_NOT_SUPPORTED` on every native platform — no engine is wired in v1; `docs/parity.md` records it — and `ERR_PDF_EXPORT_NOT_AVAILABLE` on the web.
-- **Web creation and saving are unavailable in v1.** `createPdf` and `savePdf` resolve `ERR_PDF_EXPORT_NOT_AVAILABLE` on wasm: printpdf 0.12.9 pulls rand/getrandom, and NSH 0.8.1's web build selects getrandom's `custom` backend inside printpdf's own wasm module where the symbol is not defined. The web demo still packages and shows the code. `docs/decisions.md` records the boundary.
-- **macOS and Android do not print in v1.** Android's `PrintManager` needs a Java `PrintDocumentAdapter` an NSH app cannot ship; macOS printing waits for a reason to wire it.
-- **Fonts.** The app's own TTF/OTF bytes ride in `ExportOptions.font` (`Uint8Array`, base64 at the native boundary); unset uses the crate's vendored font, and bytes that will not parse resolve `ERR_PDF_EXPORT_FONT_INVALID`. A backend with no font at all resolves `ERR_PDF_EXPORT_FONT_NOT_FOUND`.
-- **Saves stream.** On native targets, `savePdf` runs the serializer straight into the file, so the serialized PDF is never held whole on top of the document model; a stream that fails mid-write resolves `ERR_PDF_EXPORT_WRITE_FAILED`. The document model itself is still laid out in memory — the engine's boundary, recorded in `docs/decisions.md`.
+- **Text only.** `PdfSource` carries `kind: "text"`. On the web there is no system-font fallback: text uses the app's `font` or the bundled font and unsupported characters resolve `ERR_PDF_EXPORT_GLYPH_MISSING`.
+- **HTML conversion is not in the browser.** `convertHtml` uses the platform web view on iOS, macOS, Windows, Linux (WebKitGTK) and Android; on the web there is no browser API that returns PDF bytes, so it resolves `ERR_PDF_EXPORT_NOT_AVAILABLE`.
+- **Web creation is synchronous on the main thread.** The wasm engine lays out and renders the whole document before returning; the page does not respond until it finishes, so keep documents small.
+- **Web saving is a download.** `savePdf` uses an anchor download with a `blob:` URL; the browser decides where the file goes and whether it prompts, so the returned path is only the file name. `savePdfWithDialog` calls `showSaveFilePicker` after generating the PDF when the browser provides it in a secure context during a user gesture (Chrome/Edge 86+); cancellation resolves `ERR_PDF_EXPORT_CANCELLED` and other picker failures fall back to the named download. Firefox, Safari and iOS use the download. A blocked or failed download is not reported.
+- **Web printing is best effort.** `printPdf` loads the PDF into a hidden `blob:` iframe and calls the PDF viewer's `print()`. The browser owns the dialog, printer choice and copies; `copies` other than 1 and any `printerName` resolve `ERR_PDF_EXPORT_INVALID_ARGUMENT`. The returned job id means the print call was made, not that anything printed. The call is not governed by the 30-second operation timeout; it resolves when the viewer's `print()` returns, which can be before the dialog closes. A Content-Security-Policy must allow `blob:` frames. Some browsers' PDF viewers print blank pages from an iframe or, on iOS, print the page instead of the PDF. `cancel()` resolves the pending call but does not close a print or save dialog the browser already opened.
+- **Saves are atomic on native targets.** `savePdf` creates missing parent folders, writes to a temporary file beside the target and replaces the target on success; a failed write keeps the old file. The whole document is laid out and serialized in memory first. On the web the bytes are held in wasm memory and handed to the browser.
 - **One operation at a time per instance.** A second concurrent call resolves `ERR_PDF_EXPORT_IN_PROGRESS` and the first is unaffected. A second instance runs a second export concurrently.
-- **Every operation is bounded.** 30 seconds by default; `withTimeoutMs` (Rust: `with_timeout`) replaces it. Expiry resolves `ERR_PDF_EXPORT_TIMEOUT`, and `cancel()` is attempted on the backend.
+- **Every operation resolves.** Non-dialog operations default to 30 seconds; `withTimeoutMs` (Rust: `with_timeout`) replaces that bound. Save dialogs and web print wait for the user. Expiry resolves `ERR_PDF_EXPORT_TIMEOUT`, and `cancel()` is attempted on the backend.
 - **No error message holds user data.** Not the html, not the path, not the printer name.
 
 ## What CI does, and what it does not
@@ -152,14 +156,14 @@ Limits:
 CI runs on every push to `master` and on pull requests, on GitHub's runners:
 
 - **Format**: `cargo fmt --all -- --check` for the root crate and `examples/rust-app`.
-- **Rust** on Linux, macOS and Windows: Clippy with `-D warnings` over all targets and the test suite for `nsh-pdf-export` and `examples/rust-app`. Through `FakeBackend` the suite covers the front API's rules — one operation at a time, resolve-once, cancel, the bound — and the engine renders real output asserted to start `%PDF-`, including a 500-page document.
+- **Rust** on Linux, macOS and Windows: Clippy with `-D warnings` over all targets and the test suite for `nsh-pdf-export` and `examples/rust-app`. Through `FakeBackend` the suite covers the front API's rules — one operation at a time, resolve-once, cancel, the bound — and the engine renders real output asserted to start `%PDF-`, including a 500-page document. Ignored tests on the runners also send real jobs to CUPS and the Windows spooler, convert HTML where the platform engine is available, and read rendered PDFs back with poppler.
 - **Package**: `scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`, which installs the packaged `.crate` into a fresh TSX app with `nsh add --path` and checks all three exports.
-- **Cross-check** for Android and wasm: Clippy for each target, which compiles each platform's bridge. Clippy for iOS and the iOS simulator runs in the macOS Rust job.
-- **TypeScript**: `nsh check`, `nsh build` with no warnings, and `nsh test` in `examples/tsx-app`, plus `nsh check` in `examples/demo`.
-- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.11.1 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those nine builds.
+- **Cross-check** for Android and wasm: Clippy for each target, which compiles each platform's bridge including the web-sys browser bindings. Clippy for iOS and the iOS simulator runs in the macOS Rust job.
+- **TypeScript**: `nsh check`, `nsh build` with no warnings, and `nsh test` in `examples/tsx-app`, then `nsh test --target web tests/web.test.tsx` in headless Chrome for the real wasm backend (capabilities, PDF creation, a named download, HTML/printer/argument refusals), plus `nsh check` in `examples/demo`.
+- **Demo**, on `master` only (or manual dispatch with `demo: true`): NSH 0.11.1 is installed with its official installer, `examples/demo` is packaged for macOS, Linux and Windows (x86_64 and arm64), the iOS simulator, Android and the web, and the `latest` release is replaced with those builds.
 - **Pages**, on `master` only: the demo's web build is deployed to GitHub Pages at https://supernsh.github.io/pdf-export/.
 
-No runner has a printer, an iOS device or an Android device attached: **native printing is compile-checked only**, no print job has been sent from this code, and no save or print dialog has been shown on a runner. `docs/parity.md` names, per capability, the test that covers it; a row there with no passing run is unverified.
+The browser job does not open the native print dialog or the save picker, and it does not inspect where the browser put the downloaded file. No runner has a printer, an iOS device or an Android device attached: native printing is compile-checked and exercised against local CUPS and Windows print queues on the desktop runners, but no physical printout exists. `docs/parity.md` names, per capability, the test that covers it; a row there with no passing run is unverified.
 
 ## Development
 

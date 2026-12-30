@@ -320,6 +320,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: Install the wasm-bindgen CLI that NSH's web runtime needs
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
+        with:
+          tool: wasm-bindgen@0.2.129
       - name: Install Linux packages
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install NSH
@@ -344,6 +349,16 @@ jobs:
           nsh build 2>&1 | tee build.log
           ! grep -i warn build.log | grep -v 'without a doc comment'
           nsh test
+      - name: The web backend in headless Chrome
+        working-directory: examples/tsx-app
+        # why: the tests return early on other platforms, so the trace must show the web app ran.
+        shell: bash
+        run: |
+          nsh test --target web --trace tests/web.test.tsx 2>&1 | tee web.log
+          grep -q 'platform: web' web.log
+          grep -q 'created: ok' web.log
+          grep -q 'saved: web-report.pdf' web.log
+          grep -q 'namedPrint=ERR_PDF_EXPORT_INVALID_ARGUMENT' web.log
       - name: Check the demo
         working-directory: examples/demo
         run: nsh check
