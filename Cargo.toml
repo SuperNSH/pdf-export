@@ -22,7 +22,7 @@ path = "src/lib.rs"
 base64 = "0.22.1"
 harfrust = "0.16.2"
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
-nsh-core = "0.11.1"
+nsh-core = "0.12.0"
 read-fonts = "0.47.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "macros"] }
@@ -39,7 +39,7 @@ block2 = "0.6.2"
 dispatch2 = "0.3.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { version = "0.11.1", default-features = false }
+nsh-platform-ios = { version = "0.12.0", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "UIDevice", "UIDocumentPickerViewController", "UIGraphics",
     "UIPrintFormatter", "UIPrintInfo", "UIPrintInteractionController", "UIPrintPageRenderer",
@@ -56,7 +56,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 "com.apple.security.print" = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "0.11.1", default-features = false }
+nsh-platform-android = { version = "0.12.0", default-features = false }
 ndk-context = "0.1.1"
 
 [package.metadata.nsh.android]
