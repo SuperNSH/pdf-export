@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.1] - 2026-12-30
+
+- Require NSH 0.12.0.
+
 ## [0.6.0] - 2026-12-28
 
 - Text wraps and continues onto new pages. Right-to-left, Indic and CJK text is shaped with system fonts. The new error `ERR_PDF_EXPORT_GLYPH_MISSING` says that no font can draw a character.
