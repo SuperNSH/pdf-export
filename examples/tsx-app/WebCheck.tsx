@@ -31,10 +31,10 @@ function App() {
       "print",
       "listPrinters",
     ] as const;
-    supports.set(names.map((name) => `${name}=${pdf.supports(name)}`).join(","));
+    supports.set(`supports: ${names.map((name) => `${name}=${pdf.supports(name)}`).join(",")}`);
     const backend = rustBackend();
     waits.set(
-      `print=${backend.waitsForUser?.("print") === true},saveDialog=${backend.waitsForUser?.("saveDialog") === true}`,
+      `waits: print=${backend.waitsForUser?.("print") === true},saveDialog=${backend.waitsForUser?.("saveDialog") === true}`,
     );
   };
   const create = () => {
